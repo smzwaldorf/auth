@@ -99,6 +99,7 @@ jobs:
           DATABASE_URL: ${{ secrets.PLANETSCALE_DATABASE_URL }}
           NODE_ENV: production
       - name: Register deployed OIDC clients
+        id: register_clients
         if: vars.DEPLOY_DEMO_APPS == 'true' || vars.CMS_ORIGIN != ''
         run: npx tsx packages/auth-server/src/seed/deploy-apps.ts
         env:
@@ -159,6 +160,8 @@ jobs:
         if: vars.DEPLOY_DEMO_APPS == 'true' && vars.DEPLOY_PAGES != 'false'
         run: npx wrangler pages deploy apps/vite-app/dist --project-name "$PAGES_PROJECT_NAME" --branch main --commit-hash "$GITHUB_SHA"
       - run: node scripts/smoke-deployment.mjs
+        env:
+          LAUNCHER_VISIBILITY: ${{ steps.register_clients.outputs.launcher_visibility }}
       - name: Remove temporary secret files
         if: always()
         run: rm -f .wrangler/deploy/auth-secrets.json .wrangler/deploy/app-b-secrets.json
