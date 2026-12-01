@@ -1,7 +1,7 @@
 import { recordAdministrativeName } from "../family-profiles/person-record.js";
 import { ProfileError } from "../family-profiles/shared.js";
 import { siteCatalog } from "./sites.js";
-import { and, eq, ilike, or, sql, inArray } from "drizzle-orm";
+import { and, eq, gte, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 import type { Database } from "../db/database.js";
 import type { RuntimeConfig } from "../runtime-config.js";
 import { people, personRoles, oauthClient, user, loginInvitations, applications, appAccess, auditEvents, session, oauthAccessToken, oauthRefreshToken, familyMemberships, classMemberships, families, classes } from "../db/schema.js";
@@ -108,6 +108,14 @@ export function adminService(db: Database, config: RuntimeConfig) {
       }
       await tx.delete(personRoles).where(eq(personRoles.personId, targetId));
       await tx.insert(personRoles).values(input.roles.map(role => ({ personId: targetId, role })));
+      const endedTeacherMemberships = existing && !input.roles.includes("teacher")
+        ? await tx.update(classMemberships).set({ status: "inactive", updatedAt: now }).where(and(
+            eq(classMemberships.personId, targetId),
+            eq(classMemberships.relationship, "teacher"),
+            eq(classMemberships.status, "active"),
+            or(isNull(classMemberships.endsOn), gte(classMemberships.endsOn, now.toISOString().slice(0, 10))),
+          )).returning({ id: classMemberships.id })
+        : [];
       // Revoke all tokens before sessions (FK deletion can null out session references).
       if (existing && actorId !== targetId) {
         await tx.delete(oauthAccessToken).where(eq(oauthAccessToken.userId, targetId));
@@ -115,7 +123,7 @@ export function adminService(db: Database, config: RuntimeConfig) {
         await tx.delete(session).where(eq(session.userId, targetId));
       }
       await tx.insert(auditEvents).values({ eventType: existing ? "admin.user.updated" : "admin.user.created", actor: actorId, personId: targetId,
-        detail: { status: input.status, roles: input.roles, sites: input.sites } });
+        detail: { status: input.status, roles: input.roles, sites: input.sites, endedTeacherMembershipIds: endedTeacherMemberships.map(row => row.id).sort() } });
     });
     return targetId;
   }
