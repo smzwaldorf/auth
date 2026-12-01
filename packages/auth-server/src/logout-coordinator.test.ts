@@ -1,6 +1,6 @@
 import vm from "node:vm";
 import { describe, expect, it } from "vitest";
-import { logoutPlan, parseLogoutReturn, renderLogoutPage, type LogoutRegistration } from "./logout-coordinator.js";
+import { logoutPlan, parseLogoutReturn, renderLogoutConfirmation, renderLogoutPage, type LogoutRegistration } from "./logout-coordinator.js";
 
 const registrations: LogoutRegistration[] = [
   { clientId: "vite-app", displayName: "App A", publicOrigin: "http://localhost:5173", postLogoutRedirectUris: ["http://localhost:5173/"], metadata: { frontChannelLogoutUri: "http://localhost:5173/logout/local" } },
@@ -21,6 +21,12 @@ function pageHarness() {
 }
 
 describe("registered global logout coordinator", () => {
+  it("renders an explicit same-origin POST confirmation with the CSRF token", () => {
+    const page = renderLogoutConfirmation("vite-app", "http://localhost:5173/", "csrf-token");
+    expect(page).toContain('method="post" action="/logout-all/vite-app"');
+    expect(page).toContain('name="csrf" value="csrf-token"');
+    expect(page).toContain('href="http://localhost:5173/"');
+  });
   it("preserves legacy aliases and requires registered return origins", () => {
     expect(parseLogoutReturn("app-a")).toBe("vite-app");
     expect(parseLogoutReturn("app-b")).toBe("express-app");

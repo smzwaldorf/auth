@@ -74,6 +74,25 @@ async function refresh(token: { refresh_token: string; clientId: string }) {
   if (token.clientId === "express-app") body.set("client_secret", config.APP_B_CLIENT_SECRET);
   return request("/api/auth/oauth2/token", { method: "POST", body });
 }
+async function logoutConfirmation(path: string, cookie: string) {
+  const response = await request(path, { headers: { cookie } });
+  const html = await response.text();
+  const csrf = html.match(/name="csrf" value="([^"]+)"/)?.[1];
+  const setCookie = response.headers.get("set-cookie");
+  const csrfCookie = setCookie?.match(/smz_logout_csrf=[^;]+/)?.[0];
+  expect(response.status).toBe(200);
+  expect(setCookie).toContain("Max-Age=300");
+  expect(setCookie).toContain("HttpOnly");
+  expect(setCookie).toContain("SameSite=Strict");
+  expect(csrf).toBeTruthy();
+  expect(csrfCookie).toBeTruthy();
+  return { csrf: csrf!, cookie: `${cookie}; ${csrfCookie!}`, html };
+}
+async function confirmLogout(path: string, cookie: string) {
+  const confirmation = await logoutConfirmation(path, cookie);
+  const body = new URLSearchParams({ csrf: confirmation.csrf });
+  return request(path, { method: "POST", headers: { cookie: confirmation.cookie, origin: nodeOrigin }, body });
+}
 const linkedClientIds = ["vite-app", "express-app", ...(trustedClientIds.has("email-cms") ? ["email-cms", "email-cms-server"] : [])];
 
 describe.runIf(enabled).sequential("linked-application central logout", () => {
@@ -114,7 +133,15 @@ describe.runIf(enabled).sequential("linked-application central logout", () => {
     const tokens = [];
     for (const clientId of linkedClientIds) tokens.push(await issue(clientId, current.cookie));
     const otherToken = await issue("vite-app", other.cookie);
-    const response = await request(`/logout-all/${initiator}`, { headers: { cookie: current.cookie } });
+    const confirmation = await logoutConfirmation(`/logout-all/${initiator}`, current.cookie);
+    expect(confirmation.html).toContain('method="post"');
+    expect((await access(tokens[0]!.access_token)).status).toBe(200);
+    expect(await db.select().from(session).where(eq(session.id, current.id))).toHaveLength(1);
+    const response = await request(`/logout-all/${initiator}`, {
+      method: "POST",
+      headers: { cookie: confirmation.cookie, origin: nodeOrigin },
+      body: new URLSearchParams({ csrf: confirmation.csrf }),
+    });
     expect(response.status, await response.clone().text()).toBe(200);
     expect(response.headers.get("referrer-policy")).toBe("origin");
     expect(response.headers.get("cache-control")).toBe("no-store");
@@ -140,14 +167,33 @@ describe.runIf(enabled).sequential("linked-application central logout", () => {
     expect(await db.select().from(session).where(eq(session.id, current.id))).toHaveLength(1);
     if (!trustedClientIds.has("email-cms")) {
       await applyDirectorySeed(cms);
-      const response = await request("/logout-all/app-a", { headers: { cookie: current.cookie } });
+      const response = await confirmLogout("/logout-all/app-a", current.cookie);
       expect(await response.text()).not.toContain('"clientId":"email-cms"');
+    }
+  });
+  it("rejects cross-site or tokenless POST without revoking the session", async () => {
+    const current = await centralSession();
+    const confirmation = await logoutConfirmation("/logout-all/app-a", current.cookie);
+    const attempts = [
+      { origin: "https://attacker.example", csrf: confirmation.csrf, cookie: confirmation.cookie },
+      { origin: undefined, csrf: confirmation.csrf, cookie: confirmation.cookie },
+      { origin: nodeOrigin, csrf: "wrong-token", cookie: confirmation.cookie },
+      { origin: nodeOrigin, csrf: confirmation.csrf, cookie: current.cookie },
+    ];
+    for (const attempt of attempts) {
+      const response = await request("/logout-all/app-a", {
+        method: "POST",
+        headers: { cookie: attempt.cookie, ...(attempt.origin ? { origin: attempt.origin } : {}) },
+        body: new URLSearchParams({ csrf: attempt.csrf }),
+      });
+      expect(response.status).toBe(403);
+      expect(await db.select().from(session).where(eq(session.id, current.id))).toHaveLength(1);
     }
   });
   it("does not claim success when central revocation fails", async () => {
     const current = await centralSession();
     const transaction = vi.spyOn(db, "transaction").mockRejectedValueOnce(new Error("simulated database failure"));
-    const response = await request("/logout-all/app-a", { headers: { cookie: current.cookie } });
+    const response = await confirmLogout("/logout-all/app-a", current.cookie);
     transaction.mockRestore();
     expect(response.status).toBeGreaterThanOrEqual(500);
     expect(await response.text()).not.toContain("Your central session and its application credentials have been revoked");
