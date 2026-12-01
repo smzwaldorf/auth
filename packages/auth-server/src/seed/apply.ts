@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import process from "node:process";
 
-import { and, eq, inArray, notInArray } from "drizzle-orm";
+import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { config } from "../config.js";
@@ -42,14 +42,33 @@ export async function applyDirectorySeed(seed: DirectorySeed, runtimeConfig: Run
   const { directoryAudience } = runtimeUrls(runtimeConfig);
   const now = new Date();
   const seededPersonIds = seed.people.map((person) => person.id);
+  const normalizedLoginEmails = new Map(
+    seed.people.map((person) => [person.id, person.loginEmail ? normalizeEmail(person.loginEmail) : null]),
+  );
 
   await db.transaction(async (tx) => {
+    if (seededPersonIds.length) {
+      // Coordinate with administrative identity writes and concurrent seeds before
+      // checking the immutable login identity.
+      await tx.execute(sql`select pg_advisory_xact_lock(73692041)`);
+      const persistedPeople = await tx
+        .select({ id: people.id, normalizedLoginEmail: people.normalizedLoginEmail })
+        .from(people)
+        .where(inArray(people.id, seededPersonIds))
+        .for("update");
+      for (const persisted of persistedPeople) {
+        if (persisted.normalizedLoginEmail !== normalizedLoginEmails.get(persisted.id)) {
+          throw new Error(`Directory seed cannot change login email for existing person ${persisted.id}; no records changed`);
+        }
+      }
+    }
+
     const previousAccess = seededPersonIds.length
       ? await tx.select().from(appAccess).where(inArray(appAccess.personId, seededPersonIds))
       : [];
 
     for (const person of seed.people) {
-      const normalizedLoginEmail = person.loginEmail ? normalizeEmail(person.loginEmail) : null;
+      const normalizedLoginEmail = normalizedLoginEmails.get(person.id) ?? null;
       await tx
         .insert(people)
         .values({

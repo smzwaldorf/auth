@@ -27,6 +27,7 @@ import { applications, oauthClient } from "./db/schema.js";
 import { createDirectory } from "./directory/service.js";
 import { hasOnlyExpectedAudiences } from "./directory/token-policy.js";
 import { logoutPlan, renderLogoutConfirmation, renderLogoutPage, parseLogoutReturn } from "./logout-coordinator.js";
+import { createMagicLinkBinding, magicLinkBindingField, serializeMagicLinkBindingCookie } from "./magic-link/binding.js";
 
 import { developmentIdentities, localDevelopmentRequest } from "./development/policy.js";
 
@@ -39,6 +40,21 @@ export function createApp(config: RuntimeConfig, db: Database, mailer?: LoginMai
   const { getAccessContext, getDirectoryContext, getDeliveryContacts } = createDirectory(db, config);
   const resourceClient = createAuthClient({ plugins: [oauthProviderResourceClient(auth)] });
   const app = new Hono<{ Bindings: { transport?: { remoteAddress?: string } } }>();
+  const magicLinkEndpoint = new URL(`${config.AUTH_ISSUER}/sign-in/magic-link`);
+
+  async function boundMagicLinkRequest(request: Request, body: Record<string, unknown>): Promise<Response> {
+    const binding = createMagicLinkBinding();
+    const headers = new Headers(request.headers);
+    headers.set("content-type", "application/json");
+    headers.delete("content-length");
+    const response = await auth.handler(new Request(magicLinkEndpoint.href, {
+      method: "POST", headers, body: JSON.stringify({ ...body, [magicLinkBindingField]: binding.nonce }),
+    }));
+    if (!response.ok) return response;
+    const responseHeaders = new Headers(response.headers);
+    responseHeaders.append("set-cookie", serializeMagicLinkBindingCookie(config.AUTH_ISSUER, binding));
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers: responseHeaders });
+  }
 
   function escapeHtml(value: string): string {
     return value.replace(/[&<>"']/g, (character) => ({
@@ -181,12 +197,7 @@ export function createApp(config: RuntimeConfig, db: Database, mailer?: LoginMai
   app.post("/sign-in/magic-link", async c => {
     if (c.req.header("origin") !== authOrigin) return c.json({ error: "origin_not_allowed" }, 403);
     const body = await c.req.parseBody();
-    const headers = new Headers(c.req.raw.headers);
-    headers.set("content-type", "application/json");
-    headers.delete("content-length");
-    const response = await auth.handler(new Request(`${config.AUTH_ISSUER}/sign-in/magic-link`, {
-      method: "POST", headers, body: JSON.stringify({ email: body.email, oauth_query: body.oauth_query }),
-    }));
+    const response = await boundMagicLinkRequest(c.req.raw, { email: body.email, oauth_query: body.oauth_query });
     const ok = response.ok;
     const html = layout(ok ? "Check your email" : "Unable to send link", `<section class="card"><h1>${ok ? "Check your email" : "Unable to send link"}</h1><p>${ok ? "If your email is approved, you will receive a sign-in link. It expires in five minutes and can be used once. Open it in the browser where you started signing in." : "Please wait a minute and request a new link from your application. If you still cannot sign in, contact your school administrator for assistance."}</p><a class="button" href="/">Return to school applications</a></section>`, false);
     const outputHeaders = new Headers(response.headers);
@@ -350,7 +361,17 @@ app.post("/logout-all/:returnTo", async (c) => {
   });
 
   async function handleAuthRequest(request: Request): Promise<Response> {
-    const response = browserSignInError(request, await auth.handler(request));
+    let authResponse: Response | undefined;
+    if (request.method === "POST" && new URL(request.url).pathname === magicLinkEndpoint.pathname) {
+      let body: unknown;
+      try { body = await request.json(); }
+      catch { return Response.json({ error: "invalid_json" }, { status: 400 }); }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return Response.json({ error: "invalid_body" }, { status: 400 });
+      }
+      authResponse = await boundMagicLinkRequest(request, body as Record<string, unknown>);
+    }
+    const response = browserSignInError(request, authResponse ?? await auth.handler(request));
     const origin = request.headers.get("origin");
     if (!origin) return response;
     const headers = new Headers(response.headers);
