@@ -75,14 +75,29 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("magic links", ()
     expect(response.status).toBe(400);
     expect(outbox).toHaveLength(0);
   });
-  it("reports delivery failure and rejects foreign origins", async () => {
+  it("hides delivery failure and rejects foreign origins", async () => {
     const failing = createAuth(testConfig, db, undefined, async () => { throw new Error("private provider detail"); });
     const body = JSON.stringify({ email, oauth_query: await signedQuery() });
     const request = (requestOrigin: string) => new Request(`${config.AUTH_ISSUER}/sign-in/magic-link`, { method: "POST", headers: { origin: requestOrigin, "content-type": "application/json" }, body });
     expect((await failing.handler(request("https://foreign.example"))).status).toBe(403);
     const response = await failing.handler(request(origin));
-    expect(response.status).toBe(503);
+    expect(response.status).toBe(200);
     expect(await response.text()).not.toContain("private provider detail");
+  });
+  it("acknowledges approved requests before delivery settles", async () => {
+    let finishDelivery!: () => void;
+    const pendingDelivery = new Promise<void>(resolve => { finishDelivery = resolve; });
+    let deliveryStarted = false;
+    const queued = createAuth(testConfig, db, undefined, async () => {
+      deliveryStarted = true;
+      await pendingDelivery;
+    });
+    const body = JSON.stringify({ email, oauth_query: await signedQuery() });
+    const response = await queued.handler(new Request(`${config.AUTH_ISSUER}/sign-in/magic-link`, { method: "POST", headers: { origin, "content-type": "application/json" }, body }));
+    expect(response.status).toBe(200);
+    expect(deliveryStarted).toBe(true);
+    finishDelivery();
+    await pendingDelivery;
   });
   it("rejects expired links", async () => {
     await requestLink();
@@ -119,5 +134,19 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("magic links", ()
     expect(response.status).toBe(200);
     expect(await response.text()).toContain("Check your email");
     expect(outbox).toHaveLength(1);
+  });
+  it("renders the same acknowledgement for failed and skipped delivery", async () => {
+    const app = createApp(testConfig, db, async () => { throw new Error("private provider detail"); });
+    const query = await signedQuery();
+    const request = (target: string) => app.request(`${origin}/sign-in/magic-link`, { method: "POST", headers: { origin, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ email: target, oauth_query: query }) });
+    const approved = await request(email);
+    const unknown = await request("unknown@example.invalid");
+    const approvedBody = await approved.text();
+    const unknownBody = await unknown.text();
+    expect(approved.status).toBe(200);
+    expect(unknown.status).toBe(200);
+    expect([...approved.headers].sort()).toEqual([...unknown.headers].sort());
+    expect(approvedBody).toBe(unknownBody);
+    expect(approvedBody).toContain("Check your email");
   });
 });

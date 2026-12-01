@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { queueLoginMail } from "./magic-link/mail.js";
 
 const mocks = vi.hoisted(() => ({
   close: vi.fn(),
@@ -31,16 +32,19 @@ describe("Auth Worker runtime", () => {
     mocks.createDatabase.mockImplementation(() => ({ db: { requestNumber: ++requestNumber }, close: mocks.close }));
     mocks.createApp.mockImplementation((_config, database) => ({
       fetch: vi.fn(async () => {
+        queueLoginMail(async () => {}, { email: "approved@example.test", url: "https://auth.school.test/magic-link/verify" });
         await Promise.resolve();
         return new Response(String(database.requestNumber));
       }),
     }));
   });
 
-  it("reuses the Better Auth app while keeping database pools request scoped", async () => {
+  it("reuses the app, scopes databases, and extends queued delivery", async () => {
+    const firstWaitUntil = vi.fn();
+    const secondWaitUntil = vi.fn();
     const [first, second] = await Promise.all([
-      worker.fetch(new Request("https://auth.school.test/health"), env),
-      worker.fetch(new Request("https://auth.school.test/api/auth/oauth2/token", { method: "POST" }), env),
+      worker.fetch(new Request("https://auth.school.test/health"), env, { waitUntil: firstWaitUntil }),
+      worker.fetch(new Request("https://auth.school.test/api/auth/oauth2/token", { method: "POST" }), env, { waitUntil: secondWaitUntil }),
     ]);
 
     expect(await first.text()).toBe("1");
@@ -48,5 +52,9 @@ describe("Auth Worker runtime", () => {
     expect(mocks.createDatabase).toHaveBeenCalledTimes(2);
     expect(mocks.createApp).toHaveBeenCalledOnce();
     expect(mocks.close).toHaveBeenCalledTimes(2);
+    expect(firstWaitUntil).toHaveBeenCalledOnce();
+    expect(secondWaitUntil).toHaveBeenCalledOnce();
+    expect(firstWaitUntil.mock.calls[0]![0]).toBeInstanceOf(Promise);
+    expect(secondWaitUntil.mock.calls[0]![0]).toBeInstanceOf(Promise);
   });
 });

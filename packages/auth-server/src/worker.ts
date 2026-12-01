@@ -1,6 +1,7 @@
 import { createApp } from "./app.js";
 import { createDatabase } from "./db/database.js";
 import { requestDatabase, withRequestDatabase } from "./db/request-scope.js";
+import { withLoginMailScheduler } from "./magic-link/mail.js";
 import { parseRuntimeConfig } from "./runtime-config.js";
 export interface Env {
   MAGIC_LINK_ENABLED?: string;
@@ -22,6 +23,10 @@ export interface Env {
 
 let runtime: ReturnType<typeof createApp> | undefined;
 
+interface WorkerExecutionContext {
+  waitUntil(task: Promise<unknown>): void;
+}
+
 function appFor(env: Env) {
   if (!runtime) {
     const config = parseRuntimeConfig({ ...env, NODE_ENV: "production" });
@@ -31,10 +36,11 @@ function appFor(env: Env) {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, executionContext: WorkerExecutionContext): Promise<Response> {
     const database = createDatabase(env.HYPERDRIVE.connectionString);
     try {
-      return await withRequestDatabase(database.db, () => appFor(env).fetch(request));
+      return await withRequestDatabase(database.db, () =>
+        withLoginMailScheduler(task => executionContext.waitUntil(task), () => appFor(env).fetch(request)));
     } finally {
       await database.close();
     }
