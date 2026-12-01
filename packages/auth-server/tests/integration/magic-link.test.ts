@@ -7,7 +7,8 @@ import { createAuth } from "../../src/auth-factory.js";
 import { createApp } from "../../src/app.js";
 import { config } from "../../src/config.js";
 import { db, closeDatabase } from "../../src/db/client.js";
-import { loginInvitations, verification, user, personRoles } from "../../src/db/schema.js";
+import { auditEvents, loginInvitations, verification, user, personRoles } from "../../src/db/schema.js";
+import { magicLinkDeliveryLimits } from "../../src/magic-link/plugin.js";
 import { applyDirectorySeed } from "../../src/seed/apply.js";
 import { validateDirectorySeed } from "../../src/seed/model.js";
 import type { LoginMail } from "../../src/magic-link/mail.js";
@@ -32,6 +33,8 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("magic links", ()
   beforeEach(async () => {
     outbox.length = 0;
     await db.delete(verification).where(like(verification.identifier, "magic-throttle:%"));
+    await db.delete(verification).where(like(verification.identifier, "magic-budget:%"));
+    await db.delete(auditEvents).where(eq(auditEvents.eventType, "identity.magic_link.delivery_limited"));
     await db.update(loginInvitations).set({ status: "pending", expiresAt: null }).where(eq(loginInvitations.personId, personId));
   });
   afterAll(closeDatabase);
@@ -74,6 +77,7 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("magic links", ()
     const response = await auth.handler(new Request(`${config.AUTH_ISSUER}/sign-in/magic-link`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ email, oauth_query: "client_id=vite-app&sig=forged" }) }));
     expect(response.status).toBe(400);
     expect(outbox).toHaveLength(0);
+    expect(await db.select().from(verification).where(like(verification.identifier, "magic-budget:%"))).toHaveLength(0);
   });
   it("reports delivery failure and rejects foreign origins", async () => {
     const failing = createAuth(testConfig, db, undefined, async () => { throw new Error("private provider detail"); });
@@ -100,6 +104,25 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("magic links", ()
     expect(outbox).toHaveLength(0);
     expect(await db.select().from(user).where(eq(user.email, "unknown@example.invalid"))).toHaveLength(0);
     expect((await requestLink("unknown@example.invalid")).status).toBe(429);
+  });
+  it.each([
+    [magicLinkDeliveryLimits.recipientHour.scope, magicLinkDeliveryLimits.recipientHour.max, []],
+    [magicLinkDeliveryLimits.recipientDay.scope, magicLinkDeliveryLimits.recipientDay.max, [magicLinkDeliveryLimits.recipientHour.scope]],
+    [magicLinkDeliveryLimits.deploymentDay.scope, magicLinkDeliveryLimits.deploymentDay.max, [magicLinkDeliveryLimits.recipientHour.scope, magicLinkDeliveryLimits.recipientDay.scope]],
+  ] as const)("stops delivery at the %s budget without revealing account status", async (scope, max, earlierScopes) => {
+    expect((await requestLink()).status).toBe(200);
+    expect(outbox).toHaveLength(1);
+    await db.update(verification).set({ value: String(max) }).where(like(verification.identifier, `magic-budget:${scope}:%`));
+    await db.delete(verification).where(like(verification.identifier, "magic-throttle:%"));
+    for (const earlierScope of earlierScopes) await db.delete(verification).where(like(verification.identifier, `magic-budget:${earlierScope}:%`));
+    const limited = await requestLink();
+    const unknown = await requestLink(`${scope}@example.invalid`);
+    expect(limited.status).toBe(200);
+    expect(await limited.json()).toEqual(await unknown.json());
+    expect(outbox).toHaveLength(1);
+    const events = await db.select().from(auditEvents).where(eq(auditEvents.eventType, "identity.magic_link.delivery_limited"));
+    expect(events).toHaveLength(1);
+    expect(events[0]!.detail).toMatchObject({ budget: scope });
   });
   it("rejects all password routes even for well-formed credentials", async () => {
     for (const route of ["sign-in/email", "sign-up/email", "set-password", "change-password", "reset-password", "request-password-reset", "forget-password"]) {
