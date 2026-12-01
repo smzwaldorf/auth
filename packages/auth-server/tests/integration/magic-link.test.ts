@@ -119,14 +119,29 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("magic links", ()
     expect(outbox).toHaveLength(0);
     expect(await db.select().from(verification).where(like(verification.identifier, "magic-budget:%"))).toHaveLength(0);
   });
-  it("reports delivery failure and rejects foreign origins", async () => {
+  it("hides delivery failure and rejects foreign origins", async () => {
     const failing = createApp(testConfig, db, async () => { throw new Error("private provider detail"); });
     const body = new URLSearchParams({ email, oauth_query: await signedQuery() });
     const request = (requestOrigin: string) => failing.request(`${origin}/sign-in/magic-link`, { method: "POST", headers: { origin: requestOrigin, "content-type": "application/x-www-form-urlencoded" }, body });
     expect((await request("https://foreign.example")).status).toBe(403);
     const response = await request(origin);
-    expect(response.status).toBe(503);
+    expect(response.status).toBe(200);
     expect(await response.text()).not.toContain("private provider detail");
+  });
+  it("acknowledges approved requests before delivery settles", async () => {
+    let finishDelivery!: () => void;
+    const pendingDelivery = new Promise<void>(resolve => { finishDelivery = resolve; });
+    let deliveryStarted = false;
+    const queued = createApp(testConfig, db, async () => {
+      deliveryStarted = true;
+      await pendingDelivery;
+    });
+    const body = JSON.stringify({ email, oauth_query: await signedQuery() });
+    const response = await queued.fetch(new Request(`${config.AUTH_ISSUER}/sign-in/magic-link`, { method: "POST", headers: { origin, "content-type": "application/json" }, body }));
+    expect(response.status).toBe(200);
+    expect(deliveryStarted).toBe(true);
+    finishDelivery();
+    await pendingDelivery;
   });
   it("rejects expired links", async () => {
     await requestLink();
@@ -183,5 +198,30 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("magic links", ()
     expect(response.status).toBe(200);
     expect(await response.text()).toContain("Check your email");
     expect(outbox).toHaveLength(1);
+  });
+  it("renders the same acknowledgement for failed and skipped delivery", async () => {
+    const app = createApp(testConfig, db, async () => { throw new Error("private provider detail"); });
+    const query = await signedQuery();
+    const request = (target: string) => app.request(`${origin}/sign-in/magic-link`, { method: "POST", headers: { origin, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ email: target, oauth_query: query }) });
+    const approved = await request(email);
+    const unknown = await request("unknown@example.invalid");
+    const approvedBody = await approved.text();
+    const unknownBody = await unknown.text();
+    expect(approved.status).toBe(200);
+    expect(unknown.status).toBe(200);
+    // Each response gets its own random binding. Compare all other headers and cookie attributes.
+    const comparableHeaders = (response: Response) => {
+      const headers = new Headers(response.headers);
+      const cookies = headers.getSetCookie().map(cookie => {
+        const binding = /^smz_magic_link_[A-Za-z0-9_-]{43}=[A-Za-z0-9_-]{43}(;.*)$/.exec(cookie);
+        return binding ? `smz_magic_link=<random>${binding[1]}` : cookie;
+      });
+      expect(cookies.some(cookie => cookie.startsWith("smz_magic_link=<random>"))).toBe(true);
+      headers.delete("set-cookie");
+      return { headers: [...headers].sort(), cookies: cookies.sort() };
+    };
+    expect(comparableHeaders(approved)).toEqual(comparableHeaders(unknown));
+    expect(approvedBody).toBe(unknownBody);
+    expect(approvedBody).toContain("Check your email");
   });
 });

@@ -10,7 +10,7 @@ import { loginAllowed } from "../login-policy.js";
 import type { RuntimeConfig } from "../runtime-config.js";
 import { normalizeEmail } from "../seed/model.js";
 import { hashMagicLinkBinding, isMagicLinkBinding, magicLinkBindingCookieName, magicLinkBindingField, matchesMagicLinkBinding, readMagicLinkBindingCookie } from "./binding.js";
-import { resendMailer, type LoginMailer } from "./mail.js";
+import { queueLoginMail, resendMailer, type LoginMailer } from "./mail.js";
 
 export const magicLinkDeliveryLimits = {
   recipientHour: { scope: "recipient-hour", seconds: 60 * 60, max: 3 },
@@ -81,8 +81,7 @@ export function magicLinkPlugins(config: RuntimeConfig, db: Database, mailer: Lo
     const [saved] = await db.update(verification).set({ value: JSON.stringify({ email, binding, callbackURL }) })
       .where(eq(verification.identifier, identifier)).returning({ id: verification.id });
     if (!saved) throw new APIError("INTERNAL_SERVER_ERROR");
-    try { await mailer({ email, url }); }
-    catch { throw new APIError("SERVICE_UNAVAILABLE", { message: "Email delivery is temporarily unavailable. Please try again." }); }
+    queueLoginMail(mailer, { email, url });
   }}), {
     id: "smz-magic-link-policy",
     hooks: { before: [{ matcher: (ctx: { path?: string }) => ["/sign-in/email", "/sign-up/email", "/set-password", "/change-password", "/reset-password", "/request-password-reset", "/forget-password"].some(p => ctx.path === p || ctx.path?.startsWith(p + "/")), handler: createAuthMiddleware(async () => { throw new APIError("FORBIDDEN", { code: "PASSWORD_AUTH_DISABLED", message: "Password authentication is disabled" }); }) },
