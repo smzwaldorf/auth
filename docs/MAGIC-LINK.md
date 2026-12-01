@@ -6,7 +6,7 @@ Start from a registered application. The sign-in page offers an email form along
 
 Unknown or unapproved addresses receive the same confirmation without an email or new user. The existing active-adult/exact-email/invitation checks run at delivery and session creation, and now also apply to Google repeat sessions and live token/directory admission. Students cannot receive magic links.
 
-Delivery is awaited, times out after ten seconds, and reports failure without logging provider response bodies or links. Resends are limited to one per address per minute in PostgreSQL. Cloudflare's trusted connecting IP is additionally limited to ten requests and thirty verifications per minute across Worker instances. Node deployments outside Cloudflare need an equivalent trusted ingress IP limiter; arbitrary forwarded headers are not used. Expired throttle rows use Better Auth's verification cleanup.
+Delivery is awaited, times out after ten seconds, and reports failure without logging provider response bodies or links. Resends are limited to one per address per minute in PostgreSQL. Approved recipients are additionally limited to three deliveries per hour and five per day, and the deployment can deliver at most 100 magic links per day. Each fixed-window budget is atomically counted in PostgreSQL across Worker instances after OAuth continuation validation and immediately before provider work; the first exceeded request in each window attempts to record an `identity.magic_link.delivery_limited` audit event without storing the address. Budget exhaustion returns the same public success response as an unknown or unapproved address. Cloudflare's trusted connecting IP is additionally limited to ten requests and thirty verifications per minute across Worker instances. Node deployments outside Cloudflare need an equivalent trusted ingress IP limiter; arbitrary forwarded headers are not used. Expired throttle and budget rows use Better Auth's verification cleanup.
 
 ## Enable on the existing staging deployment
 
@@ -27,7 +27,7 @@ Use the same browser that initiated login so client state/PKCE remains available
 
 ## Verification
 
-Integration tests capture email in memory without sending: both clients' actual code exchanges, hashed storage, five-minute expiry enforcement, sequential/concurrent reuse across Auth instances, revoked invitation, unknown/unselected identities, forged continuation, password endpoint rejection, sender errors and form submission. Unit tests cover Resend payload/failure and staging configuration. Run on a disposable database only. Browser form submission was checked with a local capture mailer; full staging mailbox/browser testing still requires the setup above.
+Integration tests capture email in memory without sending: both clients' actual code exchanges, hashed storage, five-minute expiry enforcement, sequential/concurrent reuse across Auth instances, revoked invitation, unknown/unselected identities, forged continuation, recipient and deployment delivery budgets, indistinguishable quota responses, password endpoint rejection, sender errors and form submission. Unit tests cover Resend payload/failure and staging configuration. Run on a disposable database only. Browser form submission was checked with a local capture mailer; full staging mailbox/browser testing still requires the setup above.
 
 ## Approved CMS access
 
