@@ -414,9 +414,10 @@ export function familyProfileService(db: Database, config: RuntimeConfig, access
                 409,
                 "送件人已不具家庭權限，請退回重新送件。",
               );
+            if (!(await loginAllowed(tx, config, s.submitted_by)))
+              throw new ProfileError(409, "送件人已失去登入資格。");
             if (s.schema_version === 2) {
               if (accessMode !== "administration") await requirePersonCapability(tx, actor);
-              if (!(await loginAllowed(tx, config, s.submitted_by))) throw new ProfileError(409, "送件人已失去登入資格。");
               const submitted = familyFormInput.parse({ ...data, adults: s.data.adults, rosterVersion: s.data.rosterVersion, reason: s.reason,
                 version: r.version, submissionVersion: s.version, baseRevision: s.base_revision });
               const baseline = await validateAdults(tx, r.family_id, submitted);
