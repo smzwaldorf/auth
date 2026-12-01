@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { magicLink } from "better-auth/plugins";
 import { eq, lte, sql } from "drizzle-orm";
+import { createAuditRecorder } from "../audit-service.js";
 import type { Database } from "../db/database.js";
 import { user, verification } from "../db/schema.js";
 import { isDevelopmentIdentity } from "../development/policy.js";
@@ -10,6 +11,12 @@ import type { RuntimeConfig } from "../runtime-config.js";
 import { normalizeEmail } from "../seed/model.js";
 import { hashMagicLinkBinding, isMagicLinkBinding, magicLinkBindingCookieName, magicLinkBindingField, matchesMagicLinkBinding, readMagicLinkBindingCookie } from "./binding.js";
 import { queueLoginMail, resendMailer, type LoginMailer } from "./mail.js";
+
+export const magicLinkDeliveryLimits = {
+  recipientHour: { scope: "recipient-hour", seconds: 60 * 60, max: 3 },
+  recipientDay: { scope: "recipient-day", seconds: 24 * 60 * 60, max: 5 },
+  deploymentDay: { scope: "deployment-day", seconds: 24 * 60 * 60, max: 100 },
+} as const;
 
 // Persist throttles in Postgres so separate Worker instances share the limit.
 async function throttle(db: Database, key: string, seconds: number) {
@@ -27,8 +34,42 @@ async function limitIp(db: Database, ip: string | null, purpose: string, max: nu
     .onConflictDoUpdate({ target: verification.id, set: { value: sql`(${verification.value}::integer + 1)::text` } }).returning({ value: verification.value });
   if (!row || Number(row.value) > max) throw new APIError("TOO_MANY_REQUESTS");
 }
+
+async function incrementDeliveryBudget(db: Database, scope: string, key: string, seconds: number) {
+  const bucket = Math.floor(Date.now() / (seconds * 1000));
+  const digest = createHash("sha256").update(key).digest("hex");
+  const id = `magic-budget:${scope}:${digest}:${bucket}`;
+  const [row] = await db.insert(verification).values({ id, identifier: id, value: "1", expiresAt: new Date((bucket + 2) * seconds * 1000) })
+    .onConflictDoUpdate({ target: verification.id, set: { value: sql`(${verification.value}::integer + 1)::text` } }).returning({ value: verification.value });
+  return Number(row?.value ?? Number.POSITIVE_INFINITY);
+}
+
+async function reserveDeliveryBudget(db: Database, recipientId: string) {
+  const budgets = [
+    { ...magicLinkDeliveryLimits.recipientHour, key: recipientId },
+    { ...magicLinkDeliveryLimits.recipientDay, key: recipientId },
+    { ...magicLinkDeliveryLimits.deploymentDay, key: "deployment" },
+  ];
+  for (const budget of budgets) {
+    const count = await incrementDeliveryBudget(db, budget.scope, budget.key, budget.seconds);
+    if (count > budget.max) return { allowed: false, scope: budget.scope, firstExceeded: count === budget.max + 1 };
+  }
+  return { allowed: true } as const;
+}
+
 export function magicLinkPlugins(config: RuntimeConfig, db: Database, mailer: LoginMailer = resendMailer(config)) {
+  const recordAuditEvent = createAuditRecorder(db);
   return [magicLink({ disableSignUp: true, expiresIn: 300, storeToken: "hashed", sendMagicLink: async ({ email, url, token, metadata }) => {
+    const [candidate] = await db.select({ id: user.id }).from(user).where(eq(user.email, email)).limit(1);
+    if (!candidate || isDevelopmentIdentity(candidate.id) || !(await loginAllowed(db, config, candidate.id))) return;
+    const budget = await reserveDeliveryBudget(db, candidate.id);
+    if (!budget.allowed) {
+      if (budget.firstExceeded) {
+        try { await recordAuditEvent({ eventType: "identity.magic_link.delivery_limited", actor: "magic-link-policy", personId: candidate.id, detail: { budget: budget.scope } }); }
+        catch { console.warn("Magic-link delivery limit audit recording failed", { budget: budget.scope }); }
+      }
+      return;
+    }
     // Better Auth creates the single-use record before invoking this callback.
     // Persist the server-selected continuation before the token leaves the issuer.
     const identifier = createHash("sha256").update(token).digest("base64url");
