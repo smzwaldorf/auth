@@ -5,10 +5,10 @@ import { count, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { closeDatabase, db } from "../../src/db/client.js";
-import { appAccess, applications, auditEvents, classMemberships, oauthClient } from "../../src/db/schema.js";
+import { appAccess, applications, auditEvents, classMemberships, loginInvitations, oauthClient, people, user } from "../../src/db/schema.js";
 import { getAccessContext } from "../../src/directory/access-context.js";
 import { applyDirectorySeed } from "../../src/seed/apply.js";
-import { validateDirectorySeed } from "../../src/seed/model.js";
+import { normalizeEmail, validateDirectorySeed } from "../../src/seed/model.js";
 
 const enabled = process.env.RUN_DB_TESTS === "true";
 const adultId = "10000000-0000-4000-8000-000000000001";
@@ -36,6 +36,35 @@ describe.runIf(enabled).sequential("live PostgreSQL directory", () => {
     await applyDirectorySeed(seed);
     const [after] = await db.select({ value: count() }).from(auditEvents).where(eq(auditEvents.eventType, "directory.seed.applied"));
     expect(after?.value).toBe(before?.value);
+  });
+
+  it("accepts a normalized-equivalent login email for an existing person", async () => {
+    const equivalent = structuredClone(seed);
+    equivalent.people[0]!.loginEmail = equivalent.people[0]!.loginEmail!.toUpperCase();
+    await expect(applyDirectorySeed(equivalent)).resolves.toBeUndefined();
+    const [person] = await db.select().from(people).where(eq(people.id, adultId));
+    expect(person?.normalizedLoginEmail).toBe(normalizeEmail(seed.people[0]!.loginEmail!));
+  });
+
+  it("rejects login-email reassignment before changing an existing identity", async () => {
+    const changed = structuredClone(seed);
+    changed.people[0]!.loginEmail = "replacement@example.invalid";
+    changed.people[0]!.displayName = "Reassigned identity";
+    const [beforeAudit] = await db.select({ value: count() }).from(auditEvents).where(eq(auditEvents.eventType, "directory.seed.applied"));
+
+    await expect(applyDirectorySeed(changed)).rejects.toThrow(`Directory seed cannot change login email for existing person ${adultId}`);
+
+    const [[person], [authUser], [invitation], [afterAudit]] = await Promise.all([
+      db.select().from(people).where(eq(people.id, adultId)),
+      db.select().from(user).where(eq(user.id, adultId)),
+      db.select().from(loginInvitations).where(eq(loginInvitations.personId, adultId)),
+      db.select({ value: count() }).from(auditEvents).where(eq(auditEvents.eventType, "directory.seed.applied")),
+    ]);
+    const originalEmail = normalizeEmail(seed.people[0]!.loginEmail!);
+    expect(person).toMatchObject({ displayName: seed.people[0]!.displayName, normalizedLoginEmail: originalEmail });
+    expect(authUser).toMatchObject({ name: seed.people[0]!.displayName, email: originalEmail });
+    expect(invitation?.normalizedEmail).toBe(originalEmail);
+    expect(afterAudit?.value).toBe(beforeAudit?.value);
   });
 
   it("filters inactive class relationships live", async () => {
