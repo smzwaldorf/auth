@@ -2,7 +2,7 @@ import { relationshipInput, relationshipService } from "../../src/admin/relation
 import { centralSessionState } from "../../src/global-logout.js";
 import { createDirectory } from "../../src/directory/service.js";
 import { createHmac, randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { config } from "../../src/config.js";
 import { db, closeDatabase } from "../../src/db/client.js";
@@ -168,6 +168,49 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("admin panel", ()
     expect(await db.select().from(session).where(eq(session.id, parent.sessionId))).toHaveLength(0);
     expect((await service.detail(parent.id))?.status).toBe("disabled");
     await expect(service.save(admin.id, admin.sessionId, parent.id, data)).rejects.toThrow("changed since");
+  });
+  it("ends teacher assignments on role removal and rejects roleless restoration", async () => {
+    const target = await fixture("parent"), relationships = relationshipService(db, config), directory = createDirectory(db, config);
+    await db.insert(personRoles).values({ personId: target.id, role: "teacher" });
+    const currentClassId = randomUUID(), scheduledClassId = randomUUID(), historicalClassId = randomUUID();
+    const currentMembershipId = randomUUID(), scheduledMembershipId = randomUUID(), historicalMembershipId = randomUUID();
+    const currentCode = `CURRENT-${currentClassId.slice(0, 8)}`;
+    await db.insert(classes).values([
+      { id: currentClassId, code: currentCode, displayName: "Current teacher class" },
+      { id: scheduledClassId, code: `FUTURE-${scheduledClassId.slice(0, 8)}`, displayName: "Scheduled teacher class" },
+      { id: historicalClassId, code: `PAST-${historicalClassId.slice(0, 8)}`, displayName: "Historical teacher class" },
+    ]);
+    await db.insert(classMemberships).values([
+      { id: currentMembershipId, classId: currentClassId, personId: target.id, relationship: "teacher" },
+      { id: scheduledMembershipId, classId: scheduledClassId, personId: target.id, relationship: "teacher", startsOn: "2099-01-01", endsOn: "2099-12-31" },
+      { id: historicalMembershipId, classId: historicalClassId, personId: target.id, relationship: "teacher", endsOn: "2000-01-01" },
+    ]);
+    const clientId = (await registeredSite(`https://${randomUUID()}.example`)).clientIds[0]!;
+    expect((await directory.getAccessContext(target.id, clientId))?.classScopes.teacher).toEqual([currentCode]);
+
+    const before = (await service.detail(target.id))!;
+    await service.save(admin.id, admin.sessionId, target.id, { ...input(before.normalizedLoginEmail!), version: before.updatedAt.toISOString() });
+
+    const memberships = await db.select().from(classMemberships).where(eq(classMemberships.personId, target.id));
+    expect(memberships.find(row => row.id === currentMembershipId)?.status).toBe("inactive");
+    expect(memberships.find(row => row.id === scheduledMembershipId)?.status).toBe("inactive");
+    expect(memberships.find(row => row.id === historicalMembershipId)?.status).toBe("active");
+    expect(await directory.getAccessContext(target.id, clientId)).toMatchObject({
+      roles: ["parent"],
+      classScopes: { parent: [], teacher: [], effective: [] },
+    });
+    await db.update(classMemberships).set({ status: "active" }).where(eq(classMemberships.id, currentMembershipId));
+    expect((await directory.getAccessContext(target.id, clientId))?.classScopes).toEqual({ parent: [], teacher: [], effective: [] });
+    expect((await directory.getDirectoryContext(target.id, clientId))?.directory.classes).toEqual([]);
+    await db.update(classMemberships).set({ status: "inactive" }).where(eq(classMemberships.id, currentMembershipId));
+    const [event] = await db.select().from(auditEvents).where(and(eq(auditEvents.eventType, "admin.user.updated"), eq(auditEvents.personId, target.id)));
+    expect(event?.detail).toMatchObject({ endedTeacherMembershipIds: [currentMembershipId, scheduledMembershipId].sort() });
+
+    const restore = (version: string) => relationshipInput.parse({ kind: "class-member", id: currentMembershipId, groupId: currentClassId, personId: target.id, relationship: "teacher", status: "active", version });
+    await expect(relationships.save(admin.id, admin.sessionId, restore((await relationships.snapshot()).version))).rejects.toThrow("school role");
+    await db.insert(personRoles).values({ personId: target.id, role: "teacher" });
+    await relationships.save(admin.id, admin.sessionId, restore((await relationships.snapshot()).version));
+    expect((await directory.getAccessContext(target.id, clientId))?.classScopes.teacher).toEqual([currentCode]);
   });
   it("searches literal text and filters disabled users", async () => {
     const found = await service.list("<script>", 1, "disabled");
