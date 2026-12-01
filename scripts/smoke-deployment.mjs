@@ -26,7 +26,19 @@ if (process.env.DEPLOY_DEMO_APPS === "true") {
   const authOrigin = new URL(issuer).origin;
   const launcher = await fetch(authOrigin);
   const html = await launcher.text();
-  if (!launcher.ok || (process.env.DEPLOY_PAGES !== "false" && !html.includes(`href="${process.env.APP_A_ORIGIN}"`)) || !html.includes(`href="${process.env.APP_B_ORIGIN}"`)) throw new Error("Launcher is missing deployed applications");
+  // App cards follow the administrator's launcher visibility settings.
+  if (!launcher.ok || !launcher.headers.get("content-type")?.includes("text/html") || !html.includes('href="/profiles"')) {
+    throw new Error("Auth launcher is missing its profile entry point");
+  }
+  const visibility = JSON.parse(process.env.LAUNCHER_VISIBILITY ?? '{"vite-app":true,"express-app":true}');
+  const demoApps = [["express-app", process.env.APP_B_ORIGIN]];
+  if (process.env.DEPLOY_PAGES !== "false") demoApps.push(["vite-app", process.env.APP_A_ORIGIN]);
+  for (const [clientId, origin] of demoApps) {
+    if (typeof visibility?.[clientId] !== "boolean") throw new Error(`Missing launcher visibility for ${clientId}`);
+    if (html.includes(`href="${new URL(origin).origin}"`) !== visibility[clientId]) {
+      throw new Error(`Launcher link for ${clientId} should be ${visibility[clientId] ? "visible" : "hidden"}`);
+    }
+  }
   for (const path of (process.env.DEPLOY_PAGES === "false" ? [] : ["/", "/callback"])) {
     let ready = false;
     for (let attempt = 0; attempt < 6; attempt++) {
