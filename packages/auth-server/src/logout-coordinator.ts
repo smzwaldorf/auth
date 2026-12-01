@@ -36,6 +36,14 @@ export function logoutPlan(registrations: LogoutRegistration[], returnClient: st
   return { returnUrl, targets, unavailable };
 }
 function json(value: unknown): string { return JSON.stringify(value).replace(/</g, "\\u003c"); }
+function html(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;",
+  })[character] ?? character);
+}
+export function renderLogoutConfirmation(returnClient: string, returnUrl: string, csrfToken: string): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Confirm sign out · SMZ Identity</title><style>body{font:16px system-ui;background:#f2eee8;color:#28211d;margin:0;padding:24px}main{max-width:620px;margin:8vh auto;background:white;border-radius:20px;padding:32px}.actions{display:flex;align-items:center;gap:16px;margin-top:24px}button,a{font:inherit}button{border:0;border-radius:10px;padding:12px 18px;background:#8b3e25;color:white;cursor:pointer}a{color:#8b3e25}</style></head><body><main><h1>Sign out of all linked applications?</h1><p>This revokes your current central session and its application credentials. Other devices stay signed in.</p><div class="actions"><form method="post" action="/logout-all/${encodeURIComponent(returnClient)}"><input type="hidden" name="csrf" value="${html(csrfToken)}"><button type="submit">Sign out everywhere</button></form><a href="${html(returnUrl)}">Cancel</a></div></main></body></html>`;
+}
 export function renderLogoutPage(plan: NonNullable<ReturnType<typeof logoutPlan>>, state: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Signing out · SMZ Identity</title><style>body{font:16px system-ui;background:#f2eee8;color:#28211d;margin:0;padding:24px}main{max-width:620px;margin:8vh auto;background:white;border-radius:20px;padding:32px}li{margin:10px 0}a{display:inline-block;margin-top:16px;color:#8b3e25}iframe{display:none}</style></head><body><main><h1>Signing out of linked applications</h1><p>Your central session and its application credentials have been revoked.</p><ul id="results"></ul><p id="status" role="status">Clearing local application sessions…</p><a id="continue" hidden>Continue</a><noscript>JavaScript is needed to clear each application's local browser state. Your central access is revoked; revisit each app to clear its session.</noscript></main><script>
 const plan=${json(plan)},state=${json(state)},pending=new Map(),list=document.getElementById('results');

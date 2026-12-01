@@ -26,7 +26,7 @@ import type { Database } from "./db/database.js";
 import { applications, oauthClient } from "./db/schema.js";
 import { createDirectory } from "./directory/service.js";
 import { hasOnlyExpectedAudiences } from "./directory/token-policy.js";
-import { logoutPlan, renderLogoutPage, parseLogoutReturn } from "./logout-coordinator.js";
+import { logoutPlan, renderLogoutConfirmation, renderLogoutPage, parseLogoutReturn } from "./logout-coordinator.js";
 
 import { developmentIdentities, localDevelopmentRequest } from "./development/policy.js";
 
@@ -244,24 +244,45 @@ export function createApp(config: RuntimeConfig, db: Database, mailer?: LoginMai
     return browserSignInError(c.req.raw, response);
   });
 
+  const logoutCsrfCookie = "smz_logout_csrf";
+  const logoutCsrfCookieAttributes = `Path=/logout-all/; HttpOnly; SameSite=Strict${new URL(authOrigin).protocol === "https:" ? "; Secure" : ""}`;
+  async function registeredLogoutPlan(value: string | undefined) {
+    const returnClient = parseLogoutReturn(value);
+    if (!returnClient) return;
+    const registrations = await db.select({ clientId: applications.clientId, displayName: applications.displayName,
+      publicOrigin: applications.publicOrigin, postLogoutRedirectUris: oauthClient.postLogoutRedirectUris, metadata: oauthClient.metadata })
+      .from(applications).innerJoin(oauthClient, eq(oauthClient.clientId, applications.clientId))
+      .where(and(eq(applications.enabled, true), eq(oauthClient.disabled, false)));
+    const plan = logoutPlan(registrations, returnClient);
+    return plan ? { plan, returnClient } : undefined;
+  }
+
 app.get("/logout-all/:returnTo", async (c) => {
-  const returnClient = parseLogoutReturn(c.req.param("returnTo"));
-  if (!returnClient) return c.json({ error: "invalid_logout_return" }, 400);
-  const registrations = await db.select({ clientId: applications.clientId, displayName: applications.displayName,
-    publicOrigin: applications.publicOrigin, postLogoutRedirectUris: oauthClient.postLogoutRedirectUris, metadata: oauthClient.metadata })
-    .from(applications).innerJoin(oauthClient, eq(oauthClient.clientId, applications.clientId))
-    .where(and(eq(applications.enabled, true), eq(oauthClient.disabled, false)));
-  const plan = logoutPlan(registrations, returnClient);
-  if (!plan) return c.json({ error: "invalid_logout_return" }, 400);
-  const headers = new Headers(c.req.raw.headers);
-  headers.set("origin", authOrigin);
-  const signOut = await auth.api.signOutLinkedApplications({ headers, asResponse: true });
+  const logout = await registeredLogoutPlan(c.req.param("returnTo"));
+  if (!logout) return c.json({ error: "invalid_logout_return" }, 400);
+  const csrfToken = crypto.randomUUID();
+  const responseHeaders = new Headers({ "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+  responseHeaders.append("set-cookie", `${logoutCsrfCookie}=${csrfToken}; Max-Age=300; ${logoutCsrfCookieAttributes}`);
+  responseHeaders.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  responseHeaders.set("Referrer-Policy", "no-referrer");
+  return new Response(renderLogoutConfirmation(logout.returnClient, logout.plan.returnUrl, csrfToken), { status: 200, headers: responseHeaders });
+});
+
+app.post("/logout-all/:returnTo", async (c) => {
+  if (c.req.header("origin") !== authOrigin) return c.json({ error: "origin_not_allowed" }, 403);
+  const body = await c.req.parseBody();
+  const csrfToken = getCookie(c, logoutCsrfCookie);
+  if (!csrfToken || typeof body.csrf !== "string" || body.csrf !== csrfToken) return c.json({ error: "invalid_logout_csrf" }, 403);
+  const logout = await registeredLogoutPlan(c.req.param("returnTo"));
+  if (!logout) return c.json({ error: "invalid_logout_return" }, 400);
+  const signOut = await auth.api.signOutLinkedApplications({ headers: c.req.raw.headers, asResponse: true });
   if (!signOut.ok) return c.json({ error: "logout_failed" }, 503);
   const responseHeaders = new Headers({ "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+  responseHeaders.append("set-cookie", `${logoutCsrfCookie}=; Max-Age=0; ${logoutCsrfCookieAttributes}`);
   for (const cookie of signOut.headers.getSetCookie()) responseHeaders.append("set-cookie", cookie);
-  responseHeaders.set("Content-Security-Policy", `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src ${[...new Set(plan.targets.map((target) => target.origin))].join(" ") || "'none'"}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`);
+  responseHeaders.set("Content-Security-Policy", `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src ${[...new Set(logout.plan.targets.map((target) => target.origin))].join(" ") || "'none'"}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`);
   responseHeaders.set("Referrer-Policy", "origin");
-  return new Response(renderLogoutPage(plan, crypto.randomUUID()), { status: 200, headers: responseHeaders });
+  return new Response(renderLogoutPage(logout.plan, crypto.randomUUID()), { status: 200, headers: responseHeaders });
 });
 
   app.get("/consent", (c) =>
