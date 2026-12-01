@@ -24,6 +24,21 @@ describe("access context assembly", () => {
     expect(context.classScopes).toEqual({ parent: ["G4", "G5"], teacher: ["G5", "G6"], effective: ["G4", "G5", "G6"] });
     expect(context.familyMemberships[0]?.familyId).toBe("family-1");
   });
+
+  it("omits stale teacher memberships when the current teacher role is absent", () => {
+    const context = assembleAccessContext({
+      personId: "person-1",
+      clientId: "vite-app",
+      roles: ["parent"],
+      ownFamilies: [],
+      relatedStudentIds: ["student-1"],
+      parentClassCodes: ["G4"],
+      teacherClassCodes: ["G6"],
+    });
+
+    expect(context.roles).toEqual(["parent"]);
+    expect(context.classScopes).toEqual({ parent: ["G4"], teacher: [], effective: ["G4"] });
+  });
 });
 
 describe("resource audience policy", () => {

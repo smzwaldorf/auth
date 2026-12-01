@@ -21,6 +21,8 @@ import { adminService, isAdmin } from "./service.js";
 import { layout, editView, usersListView, dashboardView, escape, accountMenu, type EditOptions } from "./views.js";
 
 const sections = ["families", "students", "classes"] as const;
+const webMcpPageRoots = ["/admin/users", "/admin/students", "/admin/families", "/admin/classes", "/admin/applications"] as const;
+const enablesWebMcp = (path: string) => ["/admin", "/admin/"].includes(path) || webMcpPageRoots.some(root => path === root || path.startsWith(`${root}/`));
 const uuid = (value: string | undefined) => z.uuid().safeParse(value).success ? value! : null;
 const clip = (value: string | undefined, max = 120) => (value || "").slice(0, max);
 export function adminRoutes(db: Database, config: RuntimeConfig, auth: ReturnType<typeof createAuth>) {
@@ -59,8 +61,8 @@ export function adminRoutes(db: Database, config: RuntimeConfig, auth: ReturnTyp
       await next();
       if (c.res.headers.get("content-type")?.includes("text/html")) {
         let html = await c.res.text();
-        // A nonce permits only this adapter and any existing page-specific scripts.
-        if (c.res.status === 200 && html.includes("<!--signed-in-account-->")) {
+        // Consequential browser tools are opt-in; profile reviews intentionally remain outside this allowlist.
+        if (c.res.status === 200 && enablesWebMcp(c.req.path) && html.includes("<!--signed-in-account-->")) {
           const nonce = crypto.randomUUID();
           const policy = c.res.headers.get("Content-Security-Policy") || "default-src 'none'";
           c.res.headers.set("Content-Security-Policy", policy.includes("script-src ")

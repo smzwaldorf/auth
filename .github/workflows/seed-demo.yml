@@ -23,6 +23,7 @@ permissions:
   contents: read
 jobs:
   seed:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 10
@@ -41,14 +42,19 @@ jobs:
       - name: Resolve the destination guard
         # The insert-only seed refuses to run unless DEMO_DATABASE_CONFIRM matches the target exactly. A rehearsal (check)
         # rolls back, so its guard may be derived; an apply must be confirmed by the operator input.
+        env:
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_DATABASE_CONFIRM: ${{ inputs.database_confirm }}
         run: |
           target="$(node -e 'const u = new URL(process.env.DATABASE_URL); console.log(u.hostname + u.pathname)')"
           echo "Target database: $target"
-          if [ "${{ inputs.mode }}" = "apply" ]; then
-            if [ "${{ inputs.database_confirm }}" != "$target" ]; then echo "database_confirm does not match the target; refusing to apply" >&2; exit 1; fi
+          if [ "$INPUT_MODE" = "apply" ]; then
+            if [ "$INPUT_DATABASE_CONFIRM" != "$target" ]; then echo "database_confirm does not match the target; refusing to apply" >&2; exit 1; fi
           fi
           echo "DEMO_DATABASE_CONFIRM=$target" >> "$GITHUB_ENV"
       - name: Plan
         run: npm run seed:demo
       - name: Rehearse or apply
-        run: npm run seed:demo -- --${{ inputs.mode }}
+        env:
+          INPUT_MODE: ${{ inputs.mode }}
+        run: npm run seed:demo -- "--$INPUT_MODE"

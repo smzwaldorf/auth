@@ -103,13 +103,14 @@ export function assembleAccessContext(input: {
   parentClassCodes: string[];
   teacherClassCodes: string[];
 }): AccessContext {
+  const roles = [...new Set(input.roles)].sort();
   const parent = [...new Set(input.parentClassCodes)].sort();
-  const teacher = [...new Set(input.teacherClassCodes)].sort();
+  const teacher = roles.includes("teacher") ? [...new Set(input.teacherClassCodes)].sort() : [];
   return {
     sub: input.personId,
     clientId: input.clientId,
     access: "active",
-    roles: [...new Set(input.roles)].sort(),
+    roles,
     familyMemberships: input.ownFamilies
       .map((membership) => ({ ...membership }))
       .sort((left, right) => `${left.familyId}:${left.relationship}`.localeCompare(`${right.familyId}:${right.relationship}`)),
@@ -161,6 +162,7 @@ export function createDirectory(db: Database, config?: RuntimeConfig) {
         .select({ code: classes.code })
         .from(classMemberships)
         .innerJoin(classes, and(eq(classes.id, classMemberships.classId), eq(classes.status, "active")))
+        .innerJoin(personRoles, and(eq(personRoles.personId, classMemberships.personId), eq(personRoles.role, "teacher")))
         .where(
           and(
             eq(classMemberships.personId, personId),

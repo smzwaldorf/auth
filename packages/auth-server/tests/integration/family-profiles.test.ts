@@ -277,6 +277,48 @@ describe.runIf(enabled)("family profile approval", () => {
     ]);
     await expect(service.home(guardian)).rejects.toMatchObject({ status: 403 });
   });
+  it.each(["client", "administration"] as const)(
+    "rejects legacy approval after submitter admission is revoked in %s mode",
+    async (mode) => {
+      const id = await pending();
+      const reviewer =
+        mode === "client"
+          ? service
+          : familyProfileService(db, config, "administration");
+      expect(
+        (await pool.query(
+          "select schema_version from directory.family_request_submissions where request_id=$1",
+          [id],
+        )).rows[0].schema_version,
+      ).toBe(1);
+      await pool.query(
+        "update directory.login_invitations set status='revoked' where person_id=$1",
+        [parent.personId],
+      );
+
+      await expect(
+        reviewer.action(admin, id, "approve", decision()),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(
+        (await pool.query(
+          "select status from directory.family_change_requests where id=$1",
+          [id],
+        )).rows[0].status,
+      ).toBe("pending");
+      expect(
+        (await pool.query(
+          "select revision from directory.family_profiles where family_id=$1",
+          [family],
+        )).rows[0].revision,
+      ).toBe(0);
+      expect(
+        (await pool.query(
+          "select 1 from directory.family_profile_revisions where request_id=$1",
+          [id],
+        )).rowCount,
+      ).toBe(0);
+    },
+  );
   it("does not disclose old history or pending content to a newly linked guardian", async () => {
     const id = await pending();
     await service.action(admin, id, "approve", decision());
@@ -860,13 +902,18 @@ describe.runIf(enabled)("native Auth profile portal", () => {
       const target = kind === 'family' ? family : parent.personId;
       const path = `/admin/profile-reviews/${kind}/${target}`;
       const dashboard = await app.request('/admin', { headers });
-      expect(await dashboard.text()).toContain('href="/admin/profile-reviews"');
+      const dashboardHtml = await dashboard.text();
+      expect(dashboardHtml).toContain('href="/admin/profile-reviews"');
+      expect(dashboardHtml).toContain('src="/admin/webmcp/client.js"');
       const queue = await app.request(`/admin/profile-reviews/${kind}`, { headers });
       expect(queue.status).toBe(200);
-      expect(await queue.text()).toContain(`href="${path}"`);
+      const queueHtml = await queue.text();
+      expect(queueHtml).toContain(`href="${path}"`);
+      expect(queueHtml).not.toContain('/admin/webmcp/client.js');
       const details = await app.request(path, { headers });
       expect(details.status).toBe(200);
       const html = await details.text();
+      expect(html).not.toContain('/admin/webmcp/client.js');
       expect(html).toContain(`action="${path}/${action}"`);
       expect(html).toContain('<aside class="sidebar">');
       expect(html).toContain('href="/admin/profile-reviews" aria-current="page"');

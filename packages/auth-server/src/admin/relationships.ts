@@ -290,7 +290,9 @@ export function relationshipService(db: Database, config: RuntimeConfig) {
           if (!previous || previous.groupId !== input.groupId || (input.personId && previous.personId !== input.personId) || (input.relationship && previous.relationship !== input.relationship)) throw new AdminError(t("Membership identity cannot be changed. End the old membership and add a new one."));
           const group = (family ? ix.families : ix.classes).get(previous.groupId), person = ix.persons.get(previous.personId);
           if (isDevelopmentIdentity(previous.personId)) throw new AdminError(t("Development identities are managed by their seeder."), 403);
-          if (input.status === "active" && (group?.status !== "active" || person?.status !== "active")) throw new AdminError(t("Activate the person and group before assigning membership."));
+          if (!group || !person) throw new AdminError(t("Choose an existing group and person."));
+          if (!family && input.status === "active" && previous.relationship === "teacher" && !ix.hasRole(previous.personId, "teacher")) throw new AdminError(t("{name}: the relationship does not match the person's kind or school role.", { name: person.displayName }));
+          if (input.status === "active" && (group.status !== "active" || person.status !== "active")) throw new AdminError(t("Activate the person and group before assigning membership."));
           if (input.status === "active" && links.some(r => r.id !== id && r.groupId === previous.groupId && r.personId === previous.personId && r.status === "active" && (!r.endsOn || !input.startsOn || r.endsOn >= input.startsOn) && (!input.endsOn || !r.startsOn || input.endsOn >= r.startsOn))) throw new AdminError(t("This person already has an overlapping membership in this group."), 409);
           const values = membershipValues(input.status as "active" | "inactive", input.startsOn, input.endsOn);
           if (family && input.status === "active" && !effective(previous)) {
