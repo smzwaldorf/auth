@@ -9,6 +9,7 @@ import { isDevelopmentIdentity } from "../development/policy.js";
 import { loginAllowed } from "../login-policy.js";
 import type { RuntimeConfig } from "../runtime-config.js";
 import { normalizeEmail } from "../seed/model.js";
+import { hashMagicLinkBinding, isMagicLinkBinding, magicLinkBindingCookieName, magicLinkBindingField, matchesMagicLinkBinding, readMagicLinkBindingCookie } from "./binding.js";
 import { resendMailer, type LoginMailer } from "./mail.js";
 
 export const magicLinkDeliveryLimits = {
@@ -58,7 +59,7 @@ async function reserveDeliveryBudget(db: Database, recipientId: string) {
 
 export function magicLinkPlugins(config: RuntimeConfig, db: Database, mailer: LoginMailer = resendMailer(config)) {
   const recordAuditEvent = createAuditRecorder(db);
-  return [magicLink({ disableSignUp: true, expiresIn: 300, storeToken: "hashed", sendMagicLink: async ({ email, url }) => {
+  return [magicLink({ disableSignUp: true, expiresIn: 300, storeToken: "hashed", sendMagicLink: async ({ email, url, token, metadata }) => {
     const [candidate] = await db.select({ id: user.id }).from(user).where(eq(user.email, email)).limit(1);
     if (!candidate || isDevelopmentIdentity(candidate.id) || !(await loginAllowed(db, config, candidate.id))) return;
     const budget = await reserveDeliveryBudget(db, candidate.id);
@@ -69,6 +70,17 @@ export function magicLinkPlugins(config: RuntimeConfig, db: Database, mailer: Lo
       }
       return;
     }
+    // Better Auth creates the single-use record before invoking this callback.
+    // Persist the server-selected continuation before the token leaves the issuer.
+    const identifier = createHash("sha256").update(token).digest("base64url");
+    const binding = metadata?.binding;
+    const callbackURL = metadata?.callbackURL;
+    if (typeof binding !== "string" || !isMagicLinkBinding(binding) || typeof callbackURL !== "string") {
+      throw new APIError("BAD_REQUEST");
+    }
+    const [saved] = await db.update(verification).set({ value: JSON.stringify({ email, binding, callbackURL }) })
+      .where(eq(verification.identifier, identifier)).returning({ id: verification.id });
+    if (!saved) throw new APIError("INTERNAL_SERVER_ERROR");
     try { await mailer({ email, url }); }
     catch { throw new APIError("SERVICE_UNAVAILABLE", { message: "Email delivery is temporarily unavailable. Please try again." }); }
   }}), {
@@ -77,16 +89,34 @@ export function magicLinkPlugins(config: RuntimeConfig, db: Database, mailer: Lo
     { matcher: (ctx: { path?: string }) => ctx.path === "/magic-link/verify", handler: createAuthMiddleware(async ctx => {
       if (config.MAGIC_LINK_ENABLED !== "true") throw new APIError("NOT_FOUND");
       await limitIp(db, ctx.headers?.get("cf-connecting-ip") ?? null, "verify", 30);
-      const token = typeof ctx.query?.token === "string" ? ctx.query.token : "";
+      if (!ctx.query) throw new APIError("BAD_REQUEST");
+      const token = typeof ctx.query.token === "string" ? ctx.query.token : "";
       const hash = createHash("sha256").update(token).digest("base64url");
       const [record] = await db.select().from(verification).where(eq(verification.identifier, hash)).limit(1);
       if (record && record.expiresAt > new Date()) {
-        const { email } = JSON.parse(record.value) as { email: string };
+        let value: { email?: unknown; binding?: unknown; callbackURL?: unknown };
+        try { value = JSON.parse(record.value) as typeof value; }
+        catch {
+          await db.delete(verification).where(eq(verification.id, record.id));
+          throw ctx.redirect(`${new URL(config.AUTH_ISSUER).origin}/magic-link/error`);
+        }
+        const email = typeof value.email === "string" ? value.email : "";
         const [candidate] = await db.select({ id: user.id }).from(user).where(eq(user.email, email)).limit(1);
         if (!candidate || isDevelopmentIdentity(candidate.id) || !(await loginAllowed(db, config, candidate.id))) {
           await db.delete(verification).where(eq(verification.id, record.id));
           throw ctx.redirect(`${new URL(config.AUTH_ISSUER).origin}/magic-link/error`);
         }
+        const binding = typeof value.binding === "string" ? value.binding : "";
+        const cookieName = magicLinkBindingCookieName(config.AUTH_ISSUER, binding);
+        const nonce = cookieName ? readMagicLinkBindingCookie(ctx.headers?.get("cookie") ?? null, cookieName) : undefined;
+        if (!matchesMagicLinkBinding(binding, nonce) || typeof value.callbackURL !== "string") {
+          await db.delete(verification).where(eq(verification.id, record.id));
+          throw ctx.redirect(`${new URL(config.AUTH_ISSUER).origin}/magic-link/error`);
+        }
+        // The plugin decodes these query values once and atomically consumes the token.
+        ctx.query.callbackURL = encodeURIComponent(value.callbackURL);
+        ctx.query.errorCallbackURL = `${new URL(config.AUTH_ISSUER).origin}/magic-link/error`;
+        delete ctx.query.newUserCallbackURL;
       }
     }) }, { matcher: (ctx: { path?: string }) => ctx.path === "/sign-in/magic-link", handler: createAuthMiddleware(async ctx => {
       if (config.MAGIC_LINK_ENABLED !== "true") throw new APIError("NOT_FOUND");
@@ -97,15 +127,19 @@ export function magicLinkPlugins(config: RuntimeConfig, db: Database, mailer: Lo
       await throttle(db, `email:${email}`, 60);
       const query = typeof ctx.body?.oauth_query === "string" ? ctx.body.oauth_query : "";
       if (!query || query.length > 8192 || !new URLSearchParams(query).has("sig")) throw new APIError("BAD_REQUEST", { message: "Start sign-in from an application" });
+      const browserBinding = typeof ctx.body?.[magicLinkBindingField] === "string" ? ctx.body[magicLinkBindingField] : "";
+      if (!isMagicLinkBinding(browserBinding)) throw new APIError("BAD_REQUEST", { message: "Start sign-in from an application" });
       // OAuth provider verifies oauth_query in its own before hook. Reauthorize
-      // after redemption as a fallback when the email opens without its cookie.
+      // only after redemption proves it returned to the initiating browser.
       const continuation = new URLSearchParams(query);
       for (const key of ["sig", "exp", "ba_iat", "ba_pl", "max_age"]) continuation.delete(key);
       const prompt = (continuation.get("prompt") || "").split(" ").filter(p => p && p !== "login").join(" ");
       if (prompt) continuation.set("prompt", prompt); else continuation.delete("prompt");
+      ctx.body.metadata = { binding: hashMagicLinkBinding(browserBinding), callbackURL: `${config.AUTH_ISSUER}/oauth2/authorize?${continuation}` };
       ctx.body.email = email;
-      ctx.body.callbackURL = `${config.AUTH_ISSUER}/oauth2/authorize?${continuation}`;
+      ctx.body.callbackURL = new URL(config.AUTH_ISSUER).origin;
       ctx.body.errorCallbackURL = `${new URL(config.AUTH_ISSUER).origin}/magic-link/error`;
+      delete ctx.body[magicLinkBindingField];
       delete ctx.body.newUserCallbackURL;
       const [candidate] = await db.select({ id: user.id }).from(user).where(eq(user.email, email)).limit(1);
       if (!candidate || isDevelopmentIdentity(candidate.id) || !(await loginAllowed(db, config, candidate.id))) return ctx.json({ status: true });
