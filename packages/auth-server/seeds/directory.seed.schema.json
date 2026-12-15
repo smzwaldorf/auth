@@ -4,7 +4,7 @@
   "title": "SMZ single-school directory seed",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "school", "people", "families", "classes", "applications", "appAccess"],
+  "required": ["version", "school", "people", "families", "classes", "applications"],
   "properties": {
     "version": { "const": 1 },
     "school": {
@@ -41,20 +41,7 @@
     },
     "families": { "type": "array", "items": { "$ref": "#/$defs/family" } },
     "classes": { "type": "array", "items": { "$ref": "#/$defs/class" } },
-    "applications": { "type": "array", "items": { "$ref": "#/$defs/application" } },
-    "appAccess": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["personId", "clientId"],
-        "properties": {
-          "personId": { "$ref": "#/$defs/uuid" },
-          "clientId": { "type": "string", "minLength": 1 },
-          "status": { "enum": ["active", "revoked"] }
-        }
-      }
-    }
+    "applications": { "type": "array", "items": { "$ref": "#/$defs/application" } }
   },
   "$defs": {
     "uuid": { "type": "string", "format": "uuid" },
@@ -109,6 +96,7 @@
         "publicOrigin": { "type": "string", "format": "uri" },
         "redirectUris": { "type": "array", "minItems": 1, "items": { "type": "string", "format": "uri" } },
         "postLogoutRedirectUris": { "type": "array", "items": { "type": "string", "format": "uri" } },
+        "frontChannelLogoutUri": { "type": "string", "format": "uri" },
         "scopes": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
         "enabled": { "type": "boolean" }
       }

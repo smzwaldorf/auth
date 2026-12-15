@@ -1,4 +1,4 @@
-import { isAdmin } from "./admin/service.js";
+import { isAdmin } from "./admin/authorization.js";
 import { getCookie } from "hono/cookie";
 import { defaultLocale, localeCookie, parseLocale, withLocale, currentLocale, t, label } from "./admin/i18n.js";
 import { profilePortal } from "./family-profiles/portal.js";

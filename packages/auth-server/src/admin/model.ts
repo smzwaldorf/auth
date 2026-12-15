@@ -6,8 +6,6 @@ export const userInput = z.object({
   email: z.string().trim().toLowerCase().email().max(254),
   status: z.enum(["active", "disabled"]),
   roles: z.array(z.enum(["admin", "teacher", "parent"])).min(1).max(3).transform(v => [...new Set(v)]),
-  sites: z.array(z.object({ origin: z.string().max(2048), action: z.enum(["keep", "active", "revoked"]) })).max(100).default([]),
-  catalogVersion: z.string().optional(),
   version: z.string().optional(),
 });
 export type UserInput = z.infer<typeof userInput>;

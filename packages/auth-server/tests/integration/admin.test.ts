@@ -8,11 +8,9 @@ import { config } from "../../src/config.js";
 import { db, closeDatabase } from "../../src/db/client.js";
 import { createApp } from "../../src/app.js";
 import { createAuth } from "../../src/auth-factory.js";
-import { applicationService } from "../../src/admin/application-service.js";
 import { adminService } from "../../src/admin/service.js";
 import { families, classes, familyMemberships, classMemberships, people, personRoles, user, loginInvitations, session, auditEvents, applications, oauthClient, appAccess, oauthAccessToken, oauthRefreshToken } from "../../src/db/schema.js";
 const app = createApp(config, db), auth = createAuth(config, db), service = adminService(db, config);
-const accessService = applicationService(db, config);
 const origin = new URL(config.AUTH_ISSUER).origin;
 let admin: { id: string; cookie: string; sessionId: string }, parent: typeof admin;
 async function fixture(role: "admin" | "parent") {
@@ -30,8 +28,8 @@ function request(path: string, cookie?: string, body?: URLSearchParams, requestO
   const cookies = [cookie, lang ? `smz_admin_lang=${lang}` : ""].filter(Boolean).join("; ");
   return app.request(`${origin}${path}`, { method: body ? "POST" : "GET", headers: { ...(cookies ? { cookie: cookies } : {}), ...(body ? { origin: requestOrigin, "content-type": "application/x-www-form-urlencoded" } : {}) }, body });
 }
-const input = (email = `${randomUUID()}@example.test`) => ({ displayName: "New <script>alert(1)</script>", email, status: "active" as const, roles: ["parent" as const], sites: [], approval: "approved" as const });
-const form = (data: ReturnType<typeof input>, version = "") => new URLSearchParams({ displayName: data.displayName, email: data.email, status: data.status, approval: data.approval, roles: data.roles[0]!, version });
+const input = (email = `${randomUUID()}@example.test`) => ({ displayName: "New <script>alert(1)</script>", email, status: "active" as const, roles: ["parent" as const] });
+const form = (data: ReturnType<typeof input>, version = "") => new URLSearchParams({ displayName: data.displayName, email: data.email, status: data.status, roles: data.roles[0]!, version });
 describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("admin panel", () => {
   beforeAll(async () => {
     const url = new URL(config.DATABASE_URL);
@@ -139,7 +137,7 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("admin panel", ()
     expect((await request("/admin/users", admin.cookie, new URLSearchParams(), "")).status).toBe(403);
   });
   it("creates an unverified, pre-approved adult through the real form route and escapes stored names", async () => {
-    const data = input(), body = form(data); body.delete("clients");
+    const data = input(), body = form(data);
     const response = await request("/admin/users", admin.cookie, body);
     expect(response.status).toBe(303);
     const location = response.headers.get("location")!;
@@ -154,7 +152,7 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("admin panel", ()
     expect((await request("/admin/users", admin.cookie, body)).status).toBe(409);
   });
   it("rejects role tampering and self lockout", async () => {
-    const body = form(input()); body.delete("clients"); body.set("roles", "superadmin");
+    const body = form(input()); body.set("roles", "superadmin");
     expect((await request("/admin/users", admin.cookie, body)).status).toBe(400);
     const own = (await service.detail(admin.id))!;
     await expect(service.save(admin.id, admin.sessionId, admin.id, { ...input(own.normalizedLoginEmail!), version: own.updatedAt.toISOString() })).rejects.toThrow("own account");
@@ -162,12 +160,28 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("admin panel", ()
   it("rejects stale writes, changes access atomically, and invalidates sessions", async () => {
     const target = (await service.detail(parent.id))!;
     const data = { ...input(target.normalizedLoginEmail!), version: target.updatedAt.toISOString() };
-    await expect(service.save(admin.id, admin.sessionId, parent.id, { ...data, sites: [{ origin: "https://unknown.example", action: "active" }], catalogVersion: (await service.apps()).version })).rejects.toThrow("Application access is automatic");
+    const stale = form(data, data.version);
+    stale.set("sites", JSON.stringify({ origin: "https://unknown.example", action: "active" }));
+    expect((await request(`/admin/users/${parent.id}`, admin.cookie, stale)).status).toBe(409);
     expect(await db.select().from(session).where(eq(session.id, parent.sessionId))).toHaveLength(1);
     await service.save(admin.id, admin.sessionId, parent.id, { ...data, status: "disabled" });
     expect(await db.select().from(session).where(eq(session.id, parent.sessionId))).toHaveLength(0);
     expect((await service.detail(parent.id))?.status).toBe("disabled");
     await expect(service.save(admin.id, admin.sessionId, parent.id, data)).rejects.toThrow("changed since");
+  });
+  it.each(["revoked", "expired"] as const)("keeps %s invitations blocked when an administrator edits the user", async reason => {
+    const target = await fixture("parent");
+    const blocked = reason === "revoked" ? { status: "revoked" as const } : { expiresAt: new Date(0) };
+    await db.update(loginInvitations).set(blocked).where(eq(loginInvitations.personId, target.id));
+    const before = (await service.detail(target.id))!;
+    const site = await registeredSite(`https://${randomUUID()}.example`);
+    const directory = createDirectory(db, config);
+    expect(await directory.hasLiveAppAccess(target.id, site.clientIds[0]!)).toBe(false);
+    await service.save(admin.id, admin.sessionId, target.id, {
+      ...input(before.normalizedLoginEmail!), version: before.updatedAt.toISOString(), displayName: "Edited parent",
+    });
+    expect(await directory.hasLiveAppAccess(target.id, site.clientIds[0]!)).toBe(false);
+    expect((await service.detail(target.id))?.invitation).toEqual(before.invitation);
   });
   it("ends teacher assignments on role removal and rejects roleless restoration", async () => {
     const target = await fixture("parent"), relationships = relationshipService(db, config), directory = createDirectory(db, config);
@@ -286,7 +300,7 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("admin panel", ()
       await db.insert(oauthClient).values({ id: randomUUID(), clientId, redirectUris: [], disabled: false }).onConflictDoNothing();
       await db.insert(applications).values({ clientId, displayName: clientId, publicOrigin: origin }).onConflictDoUpdate({ target: applications.clientId, set: { publicOrigin: origin } });
     }
-    return (await accessService.catalog()).sites.find(site => site.origin === origin)!;
+    return { clientIds: ids };
   }
   it("admits approved adults to new applications without grants and ignores legacy revocations", async () => {
     const directory = createDirectory(db, config), target = await fixture("parent");

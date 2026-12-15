@@ -38,7 +38,7 @@ npm test
 NODE_ENV=test node scripts/profile-browser-server.mjs
 ```
 
-`test:profiles` reads the loopback connection from this repository's `.env`, creates `smz_family_profiles_test` if missing, and resets only that dedicated database's fixture tables. The browser fixture runs Auth alone on `127.0.0.1:3018`, using `smz_family_profiles_ui_test` and synthetic accounts; it resets that fixture unless `PROFILE_UI_REUSE=true`. Test-only sign-in shortcuts are printed at startup and never mounted in the production entry point.
+`test:profiles` reads the loopback connection from `DATABASE_URL` or this repository's `.env`, creates `smz_family_profiles_test` if missing, and resets only that dedicated database's fixture tables. The browser fixture runs Auth alone on `127.0.0.1:3018`, using `smz_family_profiles_ui_test` and synthetic accounts; it resets that fixture unless `PROFILE_UI_REUSE=true`. Test-only sign-in shortcuts are printed at startup and never mounted in the production entry point.
 
 Verification: 44 profile integration tests, 55 Auth unit tests, and 7 sample-app regression tests pass. Auth builds successfully. Tests cover single-post submission and retry, atomic adult/household approval, additions/removals, preserving removed people, self-removal with another adult retained, minimum-adult validation, unrelated IDs, stale rosters and personal revisions, return/resubmit, and rollback after a later revision write fails. Existing session, capability, privacy, approval, phone, and history regressions remain covered. A synthetic browser walkthrough verified adding/removing/undoing adults, one combined submission, and independent registrar approval updating the address, father’s phone, and a new guardian together.
 

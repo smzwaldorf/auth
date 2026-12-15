@@ -1,10 +1,10 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Database } from "../db/database.js";
 import type { RuntimeConfig } from "../runtime-config.js";
-import { people, user, loginInvitations, personRoles, families, classes, familyMemberships, classMemberships, session, auditEvents } from "../db/schema.js";
-import { isAdmin } from "./service.js";
+import { people, user, loginInvitations, personRoles, families, classes, familyMemberships, classMemberships, auditEvents } from "../db/schema.js";
+import { requireAdminWrite } from "./authorization.js";
 import { AdminError } from "./model.js";
 import { relationshipSnapshot } from "./relationships.js";
 import { escape as e, layout, pageHead } from "./views.js";
@@ -34,9 +34,7 @@ export function familyWizard(db: Database, config: RuntimeConfig) {
   async function create(d: Draft, sessionId: string) {
     if (d.step !== 6 || !d.student || !d.classId || (!d.familyId && !d.familyName)) throw new AdminError(t("Complete all setup steps before creating the family."));
     return db.transaction(async tx => {
-      await tx.execute(sql`select pg_advisory_xact_lock(73692041)`);
-      const [live] = await tx.select().from(session).where(and(eq(session.id, sessionId), eq(session.userId, d.actor), sql`${session.expiresAt} > now()`));
-      if (!live || !(await isAdmin(tx, config, d.actor))) throw new AdminError(t("Administrator access is no longer active."), 403);
+      await requireAdminWrite(tx, config, d.actor, sessionId);
       // The student ID also makes repeated confirmation submissions idempotent.
       const [done] = await tx.select().from(auditEvents).where(and(eq(auditEvents.eventType, "admin.family.wizard.created"), eq(auditEvents.personId, d.id)));
       if (done) return (done.detail as { familyId: string }).familyId;

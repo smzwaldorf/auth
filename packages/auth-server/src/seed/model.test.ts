@@ -23,11 +23,16 @@ describe("directory seed validation", () => {
     expect(() => validateDirectorySeed(broken)).toThrow("cannot have login credentials");
   });
 
-  it("rejects unknown relationships and duplicate app access", () => {
+  it("rejects unknown relationships", () => {
     const broken = structuredClone(example) as any;
     broken.families[0].memberships[0].personId = "90000000-0000-4000-8000-000000000009";
-    broken.appAccess.push(structuredClone(broken.appAccess[0]));
-    expect(() => validateDirectorySeed(broken)).toThrow(/unknown person[\s\S]*duplicate app access/);
+    expect(() => validateDirectorySeed(broken)).toThrow("unknown person");
+  });
+
+  it("discards obsolete active grants but refuses to silently ignore a requested revocation", () => {
+    const grant = { personId: "10000000-0000-4000-8000-000000000001", clientId: "vite-app" };
+    expect(validateDirectorySeed({ ...example, appAccess: [grant] })).toEqual(validateDirectorySeed(example));
+    expect(() => validateDirectorySeed({ ...example, appAccess: [{ ...grant, status: "revoked" }] })).toThrow("revoked appAccess");
   });
 
   it("rejects class and family intervals that end before they start", () => {

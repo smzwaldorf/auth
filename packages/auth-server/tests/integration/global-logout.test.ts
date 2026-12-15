@@ -23,7 +23,7 @@ function requireTestDatabase() {
 const enabled = process.env.RUN_DB_TESTS === "true";
 const baseline = validateDirectorySeed(JSON.parse(fs.readFileSync("seeds/directory.seed.example.json", "utf8")));
 for (const client of baseline.applications) client.frontChannelLogoutUri = `${client.publicOrigin}/logout/local`;
-const cms = validateDirectorySeed({ version: 1, school: baseline.school, people: [], families: [], classes: [], appAccess: [], applications: [{ clientId: "email-cms", displayName: "CMS", clientType: "public", publicOrigin: config.CMS_ORIGIN, redirectUris: [`${config.CMS_ORIGIN}/auth/callback`], postLogoutRedirectUris: [`${config.CMS_ORIGIN}/login`], frontChannelLogoutUri: `${config.CMS_ORIGIN}/logout/local`, scopes: ["openid", "profile", "email", "directory:access", "offline_access"] }] });
+const cms = validateDirectorySeed({ version: 1, school: baseline.school, people: [], families: [], classes: [], applications: [{ clientId: "email-cms", displayName: "CMS", clientType: "public", publicOrigin: config.CMS_ORIGIN, redirectUris: [`${config.CMS_ORIGIN}/auth/callback`], postLogoutRedirectUris: [`${config.CMS_ORIGIN}/login`], frontChannelLogoutUri: `${config.CMS_ORIGIN}/logout/local`, scopes: ["openid", "profile", "email", "directory:access", "offline_access"] }] });
 const serverSecret = "synthetic-cms-server-secret-at-least-32-characters";
 process.env.CMS_OIDC_CLIENT_SECRET = serverSecret;
 cms.applications.push({ ...cms.applications[0]!, clientId: "email-cms-server", clientType: "confidential", clientSecretEnv: "CMS_OIDC_CLIENT_SECRET", redirectUris: ["http://localhost:5174/api/session/callback"] });
@@ -103,8 +103,6 @@ describe.runIf(enabled).sequential("linked-application central logout", () => {
     await applyDirectorySeed(baseline);
     if (trustedClientIds.has("email-cms")) {
       await applyDirectorySeed(cms);
-      const { appAccess } = await import("../../src/db/schema.js");
-      await db.insert(appAccess).values({ personId: adultId, clientId: "email-cms", status: "active" }).onConflictDoUpdate({ target: [appAccess.personId, appAccess.clientId], set: { status: "active" } });
     }
     await db.update(user).set({ emailVerified: true }).where(eq(user.id, adultId));
   });

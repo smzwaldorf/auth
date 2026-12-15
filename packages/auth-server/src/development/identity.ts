@@ -4,7 +4,7 @@ import type { RuntimeConfig } from "../runtime-config.js";
 import { account, loginInvitations, people, personRoles, user } from "../db/schema.js";
 import { developmentIdentities, developmentLoginEnabled } from "./policy.js";
 
-export async function validDevelopmentIdentity(db: Database, config: RuntimeConfig, id: string): Promise<boolean> {
+export async function validDevelopmentIdentity(db: Pick<Database, "select">, config: RuntimeConfig, id: string): Promise<boolean> {
   if (!developmentLoginEnabled(config)) return false;
   const identity = Object.values(developmentIdentities).find(value => value.id === id);
   if (!identity) return false;

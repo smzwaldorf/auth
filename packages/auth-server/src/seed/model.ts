@@ -76,13 +76,6 @@ export const directorySeedSchema = z.object({
     }),
   ),
   applications: z.array(applicationSchema),
-  appAccess: z.array(
-    z.object({
-      personId: uuid,
-      clientId: z.string().min(1),
-      status: z.enum(["active", "revoked"]).default("active"),
-    }),
-  ),
 });
 
 export type DirectorySeed = z.infer<typeof directorySeedSchema>;
@@ -97,10 +90,15 @@ export function normalizeEmail(email: string): string {
 }
 
 export function validateDirectorySeed(input: unknown): DirectorySeed {
+  // Old v1 seeds may list redundant active grants. Never silently discard a requested denial.
+  if (input && typeof input === "object" && "appAccess" in input) {
+    const legacy = z.array(z.object({ personId: uuid, clientId: z.string().min(1), status: z.literal("active").optional() }));
+    if (!legacy.safeParse(input.appAccess).success)
+      throw new Error("Invalid or revoked appAccess entry. Per-user app restrictions are unsupported. Review the account or application before removing appAccess.");
+  }
   const seed = directorySeedSchema.parse(input);
   const issues: string[] = [];
   const personById = new Map(seed.people.map((person) => [person.id, person]));
-  const appIds = new Set(seed.applications.map((app) => app.clientId));
 
   for (const duplicate of duplicates(seed.people.map((person) => person.id))) issues.push(`duplicate person id: ${duplicate}`);
   for (const duplicate of duplicates(seed.people.flatMap((person) => person.loginEmail ? [normalizeEmail(person.loginEmail)] : []))) {
@@ -161,16 +159,6 @@ export function validateDirectorySeed(input: unknown): DirectorySeed {
     if (app.clientType === "public" && !app.publicOrigin) issues.push(`public client ${app.clientId} requires publicOrigin`);
   }
 
-  for (const access of seed.appAccess) {
-    const person = personById.get(access.personId);
-    if (!person) issues.push(`app access references unknown person ${access.personId}`);
-    else if (person.kind !== "adult") issues.push(`student ${person.id} cannot receive application access`);
-    if (!appIds.has(access.clientId)) issues.push(`app access references unknown client ${access.clientId}`);
-  }
-  for (const duplicate of duplicates(seed.appAccess.map((access) => `${access.personId}:${access.clientId}`))) {
-    issues.push(`duplicate app access: ${duplicate}`);
-  }
-
   if (issues.length) throw new Error(`Invalid directory seed:\n- ${issues.join("\n- ")}`);
   return seed;
 }
@@ -184,6 +172,5 @@ export function seedSummary(seed: DirectorySeed) {
     families: seed.families.length,
     classes: seed.classes.length,
     applications: seed.applications.length,
-    appAccess: seed.appAccess.length,
   };
 }

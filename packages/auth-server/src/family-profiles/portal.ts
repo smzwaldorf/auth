@@ -8,7 +8,7 @@ import type { RuntimeConfig } from "../runtime-config.js";
 import type { createAuth } from "../auth-factory.js";
 import { hasLiveSession } from "../global-logout.js";
 import { escape } from "../admin/views.js";
-import { isAdmin } from "../admin/service.js";
+import { isAdmin } from "../admin/authorization.js";
 import { ensureProfileClient, profileAuthorizationUrl } from "./sign-in.js";
 import { familyProfileService } from "./service.js";
 import { personProfileService } from "./person-service.js";

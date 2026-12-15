@@ -137,6 +137,7 @@ export const applications = directorySchema.table("applications", {
   ...timestamps,
 });
 
+// Historical rows only. Keep the table in Drizzle so schema generation preserves existing data.
 export const appAccess = directorySchema.table(
   "app_access",
   {

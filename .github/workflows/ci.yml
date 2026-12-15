@@ -44,6 +44,7 @@ jobs:
       - run: npm run cloudflare:check
       - run: npm run db:migrate
       - run: npm run test:integration -w @smz/auth-server
+      - run: npm run test:profiles
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: validate
@@ -132,9 +133,9 @@ jobs:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           APP_B_CLIENT_SECRET: ${{ secrets.APP_B_CLIENT_SECRET }}
-      - name: Grant and verify approved CMS access once
+      - name: Verify staging CMS access (read only)
         if: vars.MAGIC_LINK_ENABLED == 'true' && vars.STAGING_BOOTSTRAP_APPROVED == 'true'
-        run: npx tsx packages/auth-server/src/seed/apply-staging-cms-access.ts
+        run: npx tsx packages/auth-server/src/seed/check-staging-cms-access.ts
         env:
           DATABASE_URL: ${{ secrets.PLANETSCALE_DATABASE_URL }}
           NODE_ENV: production

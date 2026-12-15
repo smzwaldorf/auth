@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { protectSelf, userInput } from "./model.js";
-const valid = { displayName: " Person ", email: " PERSON@EXAMPLE.COM ", status: "active", roles: ["parent"], clients: [], approval: "approved" };
+const valid = { displayName: " Person ", email: " PERSON@EXAMPLE.COM ", status: "active", roles: ["parent"] };
 describe("admin input", () => {
   it("normalizes names and emails and refuses unsupported roles", () => {
     expect(userInput.parse(valid)).toMatchObject({ displayName: "Person", email: "person@example.com" });

@@ -856,7 +856,7 @@ describe.runIf(enabled)("native Auth profile portal", () => {
         expect(result.headers.get('location')).toBe(destination);
       }
     }
-    for (const path of ['/profiles/', '/profiles/family', '/profiles/person', `/profiles/family/${family}?edit=1`, `/profiles/person/${parent.personId}`, '/profiles/unknown/nested/path', '/profiles/signed-out']) {
+    for (const path of ['/profiles/', '/profiles/family', '/profiles/person', `/profiles/family/${family}?edit=1`, `/profiles/person/${parent.personId}`, '/profiles/unknown/nested/path']) {
       const result = await app.request(path, { headers: adminLogin.headers });
       expect(result.status).toBe(303);
       expect(result.headers.get('location')).toBe('/admin');
@@ -887,9 +887,9 @@ describe.runIf(enabled)("native Auth profile portal", () => {
     const app = createApp(config, db);
     const result = await app.request('/profiles/sign-out', { method: 'POST', headers });
     expect(result.status).toBe(303);
-    expect(result.headers.get('location')).toBe('/profiles/signed-out');
+    expect(result.headers.get('location')).toBe('/');
     expect((await pool.query('select id from auth.session where id=$1', [admin.sessionId])).rowCount).toBe(0);
-    expect((await app.request('/profiles/signed-out', { headers })).status).toBe(200);
+    expect((await app.request('/', { headers })).status).toBe(200);
   });
   it.each([['family', 'approve'], ['family', 'return'], ['family', 'reject'], ['person', 'approve'], ['person', 'return'], ['person', 'reject']] as const)(
     "lets admins review %s requests with %s under the admin panel", async (kind, action) => {
@@ -1011,12 +1011,12 @@ describe.runIf(enabled)("native Auth profile portal", () => {
     expect(await denied.text()).toContain('action="/profiles/sign-out"');
     const result = await app.request('/profiles/sign-out', { method: 'POST', headers });
     expect(result.status).toBe(303);
-    expect(result.headers.get('location')).toBe('/profiles/signed-out');
+    expect(result.headers.get('location')).toBe('/');
     expect(result.headers.get('set-cookie')).toMatch(/better-auth.session_token=;[^,]*Max-Age=0/i);
     expect(await live()).toBe(0);
     const landing = await app.request('/profiles/signed-out', { headers });
-    expect(landing.status).toBe(200);
-    expect(await landing.text()).toContain('已登出');
+    expect(landing.status).toBe(303);
+    expect(landing.headers.get('location')).toBe('/');
     expect((await app.request(`/profiles/family/${family}`, { headers })).status).toBe(303);
     expect((await app.request(`/profiles/family/${family}/submit-all`, { method: 'POST', headers })).status).toBe(403);
     expect((await app.request('/profiles/sign-out', { method: 'POST', headers })).status).toBe(303);

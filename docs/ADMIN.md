@@ -2,7 +2,7 @@
 
 Visitors without a live session are redirected from `/admin` and its subpages to `/admin/sign-in`. The login page has no navigation and offers one **Sign in** button leading to the shared `/sign-in?admin=1` service. It starts a signed OAuth login request for the internal `smz-admin` client with a fixed `/admin` callback. The panel uses only the live central session and admin role; it does not exchange the returned authorization code or keep application tokens. Successful sign-in returns to `/admin`. The access-denied page also hides navigation.
 
-Signed-in users without active administrator access are redirected from admin pages to `/admin`. That page returns 403 with “Not authenticated” and a Sign out button. Sign out uses a same-origin POST, clears the central session and cookie, then returns to administrator sign-in. Non-admin form submissions cannot perform admin writes.
+Signed-in non-admin users visiting the admin panel are redirected to `/profiles`. They cannot perform admin writes. Sign out uses a same-origin POST and returns to the home page.
 
 Open `/admin` on the Auth service (locally, `http://localhost:3000/admin`), or follow **Manage users** from the application launcher. Use **Sign in** to choose a method on the shared login service with an existing approved administrator, or sign in through another application first and then return to `/admin`. Existing magic-link and gated local development application sign-in flows also establish the central session used by this panel. The first administrator must be provisioned through the reviewed directory seed; the panel never bootstraps administrator privileges.
 
@@ -23,7 +23,7 @@ Detail pages re-render with the submitted values and an error notice when a save
 
 ## Users
 
-**Users → Add adult** (`/admin/users/new`) pre-approves an adult login account. New accounts have pending invitations but unverified email; the normal provider flow must verify email ownership. No email is sent by this panel. Account status is the only access control in the form. Saving an existing account restores its internal invitation with no expiry; Disabled still blocks all access. **Force sign out** on an existing adult account removes every central session and OAuth access/refresh token without changing the account status or invitation. Existing staging email restrictions still apply.
+**Users → Add adult** (`/admin/users/new`) pre-approves an adult login account. New accounts have pending invitations but unverified email; the normal provider flow must verify email ownership. No email is sent by this panel. Account status is the only access control in the form. Editing a name, role or account status preserves the existing invitation. A revoked or expired invitation continues to block login even if the account is active. **Force sign out** on an existing adult account removes every central session and OAuth access/refresh token without changing the account status or invitation. Existing staging email restrictions still apply.
 
 The adult page (`/admin/users/<id>`) also manages that adult's relationships from the person's side: current family memberships and class assignments with **End** and date controls, a **Children** list derived from active families, **Add to a family** (search families, then choose mother/father/guardian) and, for adults with the Teacher role, **Assign to a class**. Opening a student's id under `/admin/users` redirects to the student page.
 
@@ -31,7 +31,7 @@ Login email and person kind cannot be reassigned. Reserved development identitie
 
 Every request requires a signed Better Auth session, a live database session, current login eligibility, and the live directory `admin` role. This role explicitly authorizes administration of the central directory; application roles continue to follow each application's own policy. Form submissions require the exact Auth origin and have a 16 KB body limit. Pages are private/no-store, escaped, and protected from framing with a restrictive content security policy.
 
-Saves atomically update the directory, auth display name, roles, approval, admission and audit record. Admin writes are serialized and recheck the acting session/role inside the transaction. Version checks reject stale forms. An administrator cannot disable themselves or remove their own admin role. Saving another existing user revokes all of that user's central sessions and OAuth access/refresh records; linked apps deny subsequent live authorization checks. Provider links remain intact. There is no hard-delete action.
+Saves atomically update the directory, auth display name, roles, account status and audit record. Admin writes are serialized and recheck the acting session/role inside the transaction. Version checks reject stale forms. An administrator cannot disable themselves or remove their own admin role. Saving another existing user revokes all of that user's central sessions and OAuth access/refresh records; linked apps deny subsequent live authorization checks. Provider links remain intact. There is no hard-delete action.
 
 ## Validation
 
@@ -39,7 +39,7 @@ Run `npm test` and `npm run build`. Database-backed tests are in `packages/auth-
 
 ## Automatic application access
 
-All approved, active adult login accounts can access every enabled application automatically, including newly registered applications. No per-user application grants are required. Legacy `app_access` rows remain stored but no longer control admission, including rows marked revoked. Disable an account or revoke its login approval to block access globally. Application-specific roles and actions belong to the consuming application.
+All approved, active adult login accounts can access every enabled application automatically, including newly registered applications. No per-user application grants are required. Legacy `app_access` rows remain stored but no longer control admission, including rows marked revoked. Disable an account under Users to block access globally. Application-specific roles and actions belong to the consuming application.
 
 The Applications page lists registered clients, site URLs, client types and availability. Site URLs still describe registrations, but do not define per-user access lists. Existing site-access bookmarks redirect to the application list; stale grant/revoke submissions are rejected. OAuth client disabled flags and application enabled flags both remain enforced. Students, expired approvals, staging restrictions, and development identity safeguards remain enforced.
 

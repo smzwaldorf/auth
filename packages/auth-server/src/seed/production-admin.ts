@@ -19,6 +19,6 @@ try {
     {clientId:'email-cms',displayName:'News',clientType:'public',publicOrigin:origin,redirectUris:[`${origin}/auth/callback`],postLogoutRedirectUris:[`${origin}/login`],frontChannelLogoutUri:`${origin}/logout/local`,scopes:['openid','profile','email','directory:access','offline_access']},
     {clientId:'email-cms-server',displayName:'News server',clientType:'confidential',clientSecretEnv:'CMS_OIDC_CLIENT_SECRET',publicOrigin:origin,redirectUris:[`${origin}/api/session/callback`],postLogoutRedirectUris:[`${origin}/login`],frontChannelLogoutUri:`${origin}/logout/local`,scopes:['openid','profile','email','directory:access','offline_access']},
   ];
-  await applyDirectorySeed(validateDirectorySeed({version:1,school:{code:'smzwaldorf',displayName:'SMZ Waldorf'},people:administrators,families:[],classes:[],applications,appAccess:applications.flatMap(app=>administrators.map(({id:personId})=>({personId,clientId:app.clientId,status:'active' as const})))}));
+  await applyDirectorySeed(validateDirectorySeed({version:1,school:{code:'smzwaldorf',displayName:'SMZ Waldorf'},people:administrators,families:[],classes:[],applications}));
   console.info('Created the explicitly approved SMZ production administrators; no demo identities imported.');
 } finally { await closeDatabase(); }

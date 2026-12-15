@@ -53,17 +53,22 @@ export function profileAccess(
         administrator = await isAdmin(tx, config, actor.personId);
         if (!administrator) throw new ProfileError(403, "需要有效的管理員權限。");
       } else {
-        const context = await createDirectory(tx, config).getAccessContext(
+        // Profile access needs the client's capability and the adult's role, not a class roster.
+        const allowed = await createDirectory(tx, config).hasLiveAppAccess(
           actor.personId,
           actor.clientId,
         );
-        const [client] = await rows(
+        const [client] = await rows<{ administrator: boolean }>(
           tx,
-          sql`select 1 from auth.oauth_client where client_id=${actor.clientId} and disabled=false and public=false and metadata->>${capability}='true'`,
+          sql`select exists (
+                select 1 from directory.person_roles where person_id=${actor.personId} and role='admin'
+              ) as administrator
+              from auth.oauth_client
+              where client_id=${actor.clientId} and disabled=false and public=false and metadata->>${capability}='true'`,
         );
-        if (!context || !client)
+        if (!allowed || !client)
           throw new ProfileError(403, "此帳號或應用程式沒有此資料的存取權限。");
-        administrator = context.roles.includes("admin");
+        administrator = client.administrator;
       }
       const memberships = await rows(
         tx,

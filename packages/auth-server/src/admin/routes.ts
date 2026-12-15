@@ -4,7 +4,7 @@ import { familyWizard } from "./family-wizard.js";
 import { classesList, directoryInsights, familiesList, groupContext, personContext, relationshipInput, relationshipService, studentsList, type ListFilters, type Snapshot } from "./relationships.js";
 import { classDetailView, classesListView, familiesListView, familyDetailView, recordFormView, studentDetailView, studentsListView, type PageOptions, type Section } from "./relationship-views.js";
 import { presentationInput, registrationInput, registrationService, registrationView, setupView } from "./registration.js";
-import { applicationService } from "./application-service.js";
+import { isAdmin } from "./authorization.js";
 import { applicationsView } from "./application-views.js";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -17,7 +17,7 @@ import type { RuntimeConfig } from "../runtime-config.js";
 import { isDevelopmentIdentity } from "../development/policy.js";
 import { hasLiveSession } from "../global-logout.js";
 import { AdminError, userInput } from "./model.js";
-import { adminService, isAdmin } from "./service.js";
+import { adminService } from "./service.js";
 import { layout, editView, usersListView, dashboardView, escape, accountMenu, type EditOptions } from "./views.js";
 
 const sections = ["families", "students", "classes"] as const;
@@ -28,7 +28,6 @@ const clip = (value: string | undefined, max = 120) => (value || "").slice(0, ma
 export function adminRoutes(db: Database, config: RuntimeConfig, auth: ReturnType<typeof createAuth>) {
   const app = new Hono<{ Variables: { actorId: string; sessionId: string } }>();
   const service = adminService(db, config);
-  const accessService = applicationService(db, config);
   const origin = new URL(config.AUTH_ISSUER).origin;
   app.use("*", bodyLimit({ maxSize: 16384 }));
   app.use("*", async (c, next) => {
@@ -52,9 +51,7 @@ export function adminRoutes(db: Database, config: RuntimeConfig, auth: ReturnTyp
       if (!current || !live) return c.redirect("/admin/sign-in", 303);
       if (!(await isAdmin(db, config, current.user.id))) {
         if (isWebMcp) return c.json({ error: "Administrator access required" }, 403);
-        if (c.req.method === "GET") return c.redirect("/profiles", 303);
-        if (c.req.path !== "/admin" || c.req.method !== "GET") return c.redirect("/admin", 303);
-        return c.html(layout(t("Not authenticated"), `<section class="card"><h1>${escape(t("Not authenticated"))}</h1><p role="alert">${escape(t("Your current account does not have administrator access. Sign out to use an administrator account."))}</p><form method="post" action="/admin/sign-out"><button type="submit">${escape(t("Sign out"))}</button></form></section>`, false), 403);
+        return c.redirect(c.req.method === "GET" ? "/profiles" : "/admin", 303);
       }
       c.set("actorId", current.user.id);
       c.set("sessionId", current.session.id);
@@ -106,12 +103,12 @@ export function adminRoutes(db: Database, config: RuntimeConfig, auth: ReturnTyp
     return c.html(dashboardView(directoryInsights(snapshot), extra));
   });
   // ---- Applications ---------------------------------------------------------------
+  const registrations = registrationService(db, config);
   app.get("/applications", async c => {
     const nonce = crypto.randomUUID();
     c.header("Content-Security-Policy", `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`);
-    return c.html(applicationsView(await accessService.list(), nonce));
+    return c.html(applicationsView(await registrations.list(), nonce));
   });
-  const registrations = registrationService(db, config);
   app.post("/applications/visibility/:clientId", async c => {
     if (c.req.header("content-type")?.split(";")[0] !== "application/json") return c.json({ error: "Expected JSON" }, 415);
     let input: unknown;
@@ -156,7 +153,7 @@ export function adminRoutes(db: Database, config: RuntimeConfig, auth: ReturnTyp
   });
   app.get("/applications/site", c => c.redirect("/admin/applications", 303));
   app.get("/applications/:clientId", c => c.redirect(`/admin/applications/setup/${encodeURIComponent(c.req.param("clientId"))}`, 303));
-  app.post("/applications/access", c => c.html(layout(t("Automatic application access"), `<section class="card"><h1>${escape(t("Application access is automatic"))}</h1><p>${escape(t("Per-user grants are no longer used. Manage account status and login approval under Users."))}</p><a class="btn" href="/admin/users">${escape(t("Manage users"))}</a></section>`, true, "applications"), 409));
+  app.post("/applications/access", c => c.html(layout(t("Automatic application access"), `<section class="card"><h1>${escape(t("Application access is automatic"))}</h1><p>${escape(t("Manage account status under Users."))}</p><a class="btn" href="/admin/users">${escape(t("Manage users"))}</a></section>`, true, "applications"), 409));
   // ---- Family setup wizard ------------------------------------------------------------
   const wizard = familyWizard(db, config);
   app.get("/families/wizard", async c => c.html(wizard.view(wizard.start(c.get("actorId")), await relationships.snapshot())));
@@ -298,10 +295,9 @@ export function adminRoutes(db: Database, config: RuntimeConfig, auth: ReturnTyp
       const options: EditOptions = { error: message, values: { ...body, roles: array("roles") }, returnTo };
       return c.html(editView(person, options, person ? personContext(await relationships.snapshot(), person.id) : undefined), status);
     };
-    let sites: unknown;
-    try { sites = (array("sites") as unknown[]).map(value => JSON.parse(String(value))); }
-    catch { return fail(t("Invalid site selection. Reload the form and try again."), 400); }
-    const parsed = userInput.safeParse({ ...body, roles: array("roles"), sites });
+    if ("sites" in body || "catalogVersion" in body || "clients" in body)
+      return fail(t("Application access is automatic. Reload this user form before saving."), 409);
+    const parsed = userInput.safeParse({ ...body, roles: array("roles") });
     if (!parsed.success) return fail(parsed.error.issues.map(i => `${i.path.join(".") || "form"}: ${i.message}`).join("; "), 400);
     try {
       const targetId = await service.save(c.get("actorId"), c.get("sessionId"), id, parsed.data);

@@ -15,7 +15,7 @@ const navigateInput = z.object({
   if ((value.view === "detail") !== Boolean(value.id)) ctx.addIssue({ code: "custom", message: "Supply id only for detail view" });
 });
 const getInput = z.object({ kind, id: z.uuid() }).strict();
-const saveUserInput = userInput.omit({ sites: true, catalogVersion: true }).extend({ id: z.uuid().optional() }).strict();
+const saveUserInput = userInput.extend({ id: z.uuid().optional() }).strict();
 // Explicit arrays avoid the HTML form schema's single-value preprocessing in JSON Schema.
 const saveDirectoryInput = relationshipInput.safeExtend({
   personIds: z.array(z.uuid()).max(60).default([]),
@@ -109,7 +109,7 @@ export function webMcpRoutes(users: ReturnType<typeof adminService>, directory: 
       if (tool === "smz_save_user") {
         const { id, ...input } = saveUserInput.parse(raw);
         if (id && !input.version) throw new AdminError("Read the user first and supply its version");
-        const targetId = await users.save(c.get("actorId"), c.get("sessionId"), id, { ...input, sites: [] });
+        const targetId = await users.save(c.get("actorId"), c.get("sessionId"), id, input);
         return c.json({ id: targetId, path: `/admin/users/${targetId}`, saved: true });
       }
       if (tool === "smz_save_directory") {

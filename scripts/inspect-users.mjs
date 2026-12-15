@@ -10,8 +10,6 @@ try {
       COALESCE((SELECT jsonb_agg(r.role ORDER BY r.role) FROM directory.person_roles r WHERE r.person_id=p.id), '[]') AS roles,
       (SELECT jsonb_build_object('status', i.status, 'email', i.normalized_email, 'expiresAt', i.expires_at)
        FROM directory.login_invitations i WHERE i.person_id=p.id) AS invitation,
-      COALESCE((SELECT jsonb_agg(jsonb_build_object('clientId', a.client_id, 'status', a.status, 'appEnabled', ap.enabled) ORDER BY a.client_id)
-        FROM directory.app_access a JOIN directory.applications ap USING (client_id) WHERE a.person_id=p.id), '[]') AS access,
       COALESCE((SELECT jsonb_agg(DISTINCT a.provider_id) FROM auth.account a WHERE a.user_id=u.id), '[]') AS providers
     FROM auth."user" u LEFT JOIN directory.people p ON p.id::text=u.id
     ORDER BY lower(u.email)`);

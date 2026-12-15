@@ -2,10 +2,10 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Database } from "../db/database.js";
-import { applications, oauthClient, oauthClientResource, oauthResource, auditEvents, session } from "../db/schema.js";
+import { applications, oauthClient, oauthClientResource, oauthResource, auditEvents } from "../db/schema.js";
 import { runtimeUrls, type RuntimeConfig } from "../runtime-config.js";
 import { AdminError } from "./model.js";
-import { isAdmin } from "./service.js";
+import { requireAdminWrite } from "./authorization.js";
 import { siteOrigin } from "./sites.js";
 import { escape, layout, pageHead } from "./views.js";
 import { t } from "./i18n.js";
@@ -39,9 +39,7 @@ export function registrationService(db: Database, config: RuntimeConfig) {
     const data = registrationInput.parse(input), clientId = `app-${randomBytes(12).toString("hex")}`;
     const secret = data.clientType === "confidential" ? randomBytes(32).toString("base64url") : undefined;
     await db.transaction(async tx => {
-      await tx.execute(sql`select pg_advisory_xact_lock(73692041)`);
-      const [live] = await tx.select().from(session).where(and(eq(session.id, sessionId), eq(session.userId, actorId), sql`${session.expiresAt} > now()`));
-      if (!live || !(await isAdmin(tx, config, actorId))) throw new AdminError(t("Administrator access is no longer active."), 403);
+      await requireAdminWrite(tx, config, actorId, sessionId);
       const now = new Date();
       await tx.insert(oauthClient).values({ id: randomUUID(), clientId, clientSecret: secret ? createHash("sha256").update(secret).digest("base64url") : null,
         name: data.displayName, uri: siteOrigin(data.site)!, disabled: false, skipConsent: true, enableEndSession: true,
@@ -56,6 +54,15 @@ export function registrationService(db: Database, config: RuntimeConfig) {
     });
     return { clientId, secret };
   }
+  async function list() {
+    return db.select({
+      clientId: applications.clientId, displayName: applications.displayName,
+      showInLauncher: applications.showInLauncher, version: sql<string>`${applications.updatedAt}::text`,
+      publicOrigin: applications.publicOrigin, enabled: applications.enabled,
+      oauthDisabled: oauthClient.disabled, publicClient: oauthClient.public,
+    }).from(applications).innerJoin(oauthClient, eq(oauthClient.clientId, applications.clientId))
+      .orderBy(applications.displayName, applications.clientId);
+  }
   async function get(clientId: string) {
     const [row] = await db.select({ clientId: applications.clientId, displayName: applications.displayName, description: applications.description, showInLauncher: applications.showInLauncher, version: sql<string>`${applications.updatedAt}::text`, origin: applications.publicOrigin, callback: oauthClient.redirectUris, logout: oauthClient.postLogoutRedirectUris, public: oauthClient.public }).from(applications).innerJoin(oauthClient, eq(applications.clientId, oauthClient.clientId)).where(eq(applications.clientId, clientId));
     return row;
@@ -63,9 +70,7 @@ export function registrationService(db: Database, config: RuntimeConfig) {
   async function savePresentation(actorId: string, sessionId: string, clientId: string, raw: unknown) {
     const data = presentationInput.parse(raw);
     await db.transaction(async tx => {
-      await tx.execute(sql`select pg_advisory_xact_lock(73692041)`);
-      const [live] = await tx.select().from(session).where(and(eq(session.id, sessionId), eq(session.userId, actorId), sql`${session.expiresAt} > now()`));
-      if (!live || !(await isAdmin(tx, config, actorId))) throw new AdminError(t("Administrator access is no longer active."), 403);
+      await requireAdminWrite(tx, config, actorId, sessionId);
       const changed = await tx.update(applications).set({ displayName: data.displayName, description: data.description, showInLauncher: data.showInLauncher, updatedAt: new Date() }).where(and(eq(applications.clientId, clientId), sql`${applications.updatedAt}::text = ${data.version}`)).returning({ id: applications.clientId });
       if (!changed.length) throw new AdminError("資料已變更，請重新載入後再儲存。", 409);
       await tx.insert(auditEvents).values({ eventType: "admin.application.presentation.updated", actor: actorId, clientId, detail: { displayName: data.displayName, description: data.description, showInLauncher: data.showInLauncher } });
@@ -73,16 +78,14 @@ export function registrationService(db: Database, config: RuntimeConfig) {
   }
   async function setVisibility(actorId: string, sessionId: string, clientId: string, showInLauncher: boolean, version: string) {
     return db.transaction(async tx => {
-      await tx.execute(sql`select pg_advisory_xact_lock(73692041)`);
-      const [live] = await tx.select().from(session).where(and(eq(session.id, sessionId), eq(session.userId, actorId), sql`${session.expiresAt} > now()`));
-      if (!live || !(await isAdmin(tx, config, actorId))) throw new AdminError("請重新登入管理員帳戶。", 403);
+      await requireAdminWrite(tx, config, actorId, sessionId);
       const [row] = await tx.update(applications).set({ showInLauncher, updatedAt: new Date() }).where(and(eq(applications.clientId, clientId), sql`${applications.updatedAt}::text = ${version}`)).returning({ showInLauncher: applications.showInLauncher, version: sql<string>`${applications.updatedAt}::text` });
       if (!row) throw new AdminError("資料已變更，請重新載入後再試。", 409);
       await tx.insert(auditEvents).values({ eventType: "admin.application.visibility.updated", actor: actorId, clientId, detail: { showInLauncher } });
       return { showInLauncher: row.showInLauncher, version: row.version };
     });
   }
-  return { create, get, savePresentation, setVisibility };
+  return { create, get, list, savePresentation, setVisibility };
 }
 export function registrationView(values: Record<string, unknown> = {}, error = "") {
   const field = (name: string, label: string, placeholder: string) => `<label for="${name}">${escape(label)}</label><input style="width:100%" id="${name}" name="${name}" required maxlength="${name === "displayName" ? 120 : 2048}" type="${name === "displayName" ? "text" : "url"}" value="${escape(String(values[name] || ""))}" placeholder="${escape(placeholder)}">`;
@@ -95,7 +98,7 @@ export function setupView(row: NonNullable<Awaited<ReturnType<ReturnType<typeof 
   const steps = [
     t("Configure your OIDC library with these settings and PKCE S256. Validate state, nonce, issuer, audience, and token signatures."),
     t("Implement the registered callback route to complete sign-in."),
-    t("All approved, active users have access automatically. {link} centrally; enforce application-specific permissions in your app.", { link: `<a href="/admin/users">${escape(t("Manage users and login approval"))}</a>` }),
+    t("All approved, active users have access automatically. {link} centrally; enforce application-specific permissions in your app.", { link: `<a href="/admin/users">${escape(t("Manage users"))}</a>` }),
     t("After sign-in, call {endpoint} with the access token. Enforce the returned access and handle revoked or expired sessions.", { endpoint: `<code>${escape(urls.directoryAudience)}/me/access-context</code>` }),
     t("Test sign-in, refresh, access revocation, and sign-out. Your app owns its local session and permissions."),
   ];

@@ -1,4 +1,5 @@
-import { loginAllowed } from "../login-policy.js";
+import type { RuntimeConfig } from "../runtime-config.js";
+import { sessionAllowed } from "../login-policy.js";
 import { and, eq, gte, inArray, isNotNull, isNull, lte, or } from "drizzle-orm";
 
 import type { Database } from "../db/database.js";
@@ -123,14 +124,24 @@ function todayUtc(date = new Date()): string {
   return date.toISOString().slice(0, 10);
 }
 
-import type { RuntimeConfig } from "../runtime-config.js";
-import { isDevelopmentIdentity } from "../development/policy.js";
-import { validDevelopmentIdentity } from "../development/identity.js";
+function activeMemberships(at: Date) {
+  const date = todayUtc(at);
+  const activeFamily = and(
+    eq(familyMemberships.status, "active"),
+    or(isNull(familyMemberships.startsOn), lte(familyMemberships.startsOn, date)),
+    or(isNull(familyMemberships.endsOn), gte(familyMemberships.endsOn, date)),
+  );
+  const activeClass = and(
+    eq(classMemberships.status, "active"),
+    or(isNull(classMemberships.startsOn), lte(classMemberships.startsOn, date)),
+    or(isNull(classMemberships.endsOn), gte(classMemberships.endsOn, date)),
+  );
+  return { activeFamily, activeClass };
+}
 
-export function createDirectory(db: Database, config?: RuntimeConfig) {
+export function createDirectory(db: Database, config: RuntimeConfig) {
   async function hasLiveAppAccess(personId: string, clientId: string): Promise<boolean> {
-    if (isDevelopmentIdentity(personId) && (!config || !(await validDevelopmentIdentity(db, config, personId)))) return false;
-    if (!isDevelopmentIdentity(personId) && !(await loginAllowed(db, config ?? {} as RuntimeConfig, personId))) return false;
+    if (!(await sessionAllowed(db, config, personId))) return false;
     const [row] = await db.select({ enabled: applications.enabled, disabled: oauthClient.disabled })
       .from(applications).innerJoin(oauthClient, eq(oauthClient.clientId, applications.clientId))
       .where(eq(applications.clientId, clientId)).limit(1);
@@ -139,17 +150,7 @@ export function createDirectory(db: Database, config?: RuntimeConfig) {
 
   async function getAccessContext(personId: string, clientId: string, at = new Date()): Promise<AccessContext | null> {
     if (!(await hasLiveAppAccess(personId, clientId))) return null;
-    const date = todayUtc(at);
-    const activeFamilyOnDate = and(
-      eq(familyMemberships.status, "active"),
-      or(isNull(familyMemberships.startsOn), lte(familyMemberships.startsOn, date)),
-      or(isNull(familyMemberships.endsOn), gte(familyMemberships.endsOn, date)),
-    );
-    const activeClassOnDate = and(
-      eq(classMemberships.status, "active"),
-      or(isNull(classMemberships.startsOn), lte(classMemberships.startsOn, date)),
-      or(isNull(classMemberships.endsOn), gte(classMemberships.endsOn, date)),
-    );
+    const { activeFamily, activeClass } = activeMemberships(at);
 
     const [roles, ownFamilies, teacherClasses] = await Promise.all([
       db.select({ role: personRoles.role }).from(personRoles).where(eq(personRoles.personId, personId)),
@@ -157,7 +158,7 @@ export function createDirectory(db: Database, config?: RuntimeConfig) {
         .select({ familyId: familyMemberships.familyId, relationship: familyMemberships.relationship })
         .from(familyMemberships)
         .innerJoin(families, and(eq(families.id, familyMemberships.familyId), eq(families.status, "active")))
-        .where(and(eq(familyMemberships.personId, personId), activeFamilyOnDate)),
+        .where(and(eq(familyMemberships.personId, personId), activeFamily)),
       db
         .select({ code: classes.code })
         .from(classMemberships)
@@ -167,7 +168,7 @@ export function createDirectory(db: Database, config?: RuntimeConfig) {
           and(
             eq(classMemberships.personId, personId),
             eq(classMemberships.relationship, "teacher"),
-            activeClassOnDate,
+            activeClass,
           ),
         ),
     ]);
@@ -182,7 +183,7 @@ export function createDirectory(db: Database, config?: RuntimeConfig) {
             and(
               inArray(familyMemberships.familyId, familyIds),
               eq(familyMemberships.relationship, "child"),
-              activeFamilyOnDate,
+              activeFamily,
             ),
           )
       : [];
@@ -197,7 +198,7 @@ export function createDirectory(db: Database, config?: RuntimeConfig) {
             and(
               inArray(classMemberships.personId, relatedStudentIds),
               eq(classMemberships.relationship, "student"),
-              activeClassOnDate,
+              activeClass,
             ),
           )
       : [];
@@ -206,7 +207,7 @@ export function createDirectory(db: Database, config?: RuntimeConfig) {
       personId,
       clientId,
       roles: roles.map((role) => role.role),
-      ownFamilies: ownFamilies.map((membership) => ({ familyId: membership.familyId, relationship: membership.relationship })),
+      ownFamilies,
       relatedStudentIds,
       parentClassCodes: parentClasses.map((schoolClass) => schoolClass.code),
       teacherClassCodes: teacherClasses.map((schoolClass) => schoolClass.code),
@@ -214,11 +215,10 @@ export function createDirectory(db: Database, config?: RuntimeConfig) {
   }
 
   async function getDirectoryContext(personId: string, clientId: string) {
-    const context = await getAccessContext(personId, clientId);
+    const at = new Date();
+    const context = await getAccessContext(personId, clientId, at);
     if (!context) return null;
-    const date = todayUtc();
-    const activeFamily = and(eq(familyMemberships.status, "active"), or(isNull(familyMemberships.startsOn), lte(familyMemberships.startsOn,date)), or(isNull(familyMemberships.endsOn),gte(familyMemberships.endsOn,date)));
-    const activeClass = and(eq(classMemberships.status, "active"), or(isNull(classMemberships.startsOn),lte(classMemberships.startsOn,date)), or(isNull(classMemberships.endsOn),gte(classMemberships.endsOn,date)));
+    const { activeFamily, activeClass } = activeMemberships(at);
     const admin = context.roles.includes("admin");
     const classRows = await db.select({id:classes.id,code:classes.code,displayName:classes.displayName}).from(classes).where(and(eq(classes.status,"active"),admin?undefined:inArray(classes.code,context.classScopes.effective.length?context.classScopes.effective:[""])));
     const classIds = classRows.map(r=>r.id);
@@ -231,17 +231,7 @@ export function createDirectory(db: Database, config?: RuntimeConfig) {
   }
 
   async function getDeliveryContacts(at = new Date()): Promise<DeliveryContact[]> {
-    const date = todayUtc(at);
-    const activeFamilyOnDate = and(
-      eq(familyMemberships.status, "active"),
-      or(isNull(familyMemberships.startsOn), lte(familyMemberships.startsOn, date)),
-      or(isNull(familyMemberships.endsOn), gte(familyMemberships.endsOn, date)),
-    );
-    const activeClassOnDate = and(
-      eq(classMemberships.status, "active"),
-      or(isNull(classMemberships.startsOn), lte(classMemberships.startsOn, date)),
-      or(isNull(classMemberships.endsOn), gte(classMemberships.endsOn, date)),
-    );
+    const { activeFamily, activeClass } = activeMemberships(at);
     const guardianRows = await db
       .select({
         personId: people.id,
@@ -260,7 +250,7 @@ export function createDirectory(db: Database, config?: RuntimeConfig) {
         isNotNull(people.normalizedLoginEmail),
       ))
       .where(and(
-        activeFamilyOnDate,
+        activeFamily,
         inArray(familyMemberships.relationship, ["father", "mother", "guardian"]),
       ))
       .orderBy(people.id, families.id);
@@ -282,13 +272,13 @@ export function createDirectory(db: Database, config?: RuntimeConfig) {
           .innerJoin(classMemberships, and(
             eq(classMemberships.personId, people.id),
             eq(classMemberships.relationship, "student"),
-            activeClassOnDate,
+            activeClass,
           ))
           .innerJoin(classes, and(eq(classes.id, classMemberships.classId), eq(classes.status, "active")))
           .where(and(
             inArray(familyMemberships.familyId, familyIds),
             eq(familyMemberships.relationship, "child"),
-            activeFamilyOnDate,
+            activeFamily,
           ))
           .orderBy(familyMemberships.familyId, classes.id)
       : [];

@@ -8,7 +8,6 @@ import { config } from "../config.js";
 import { runtimeUrls, type RuntimeConfig } from "../runtime-config.js";
 import {
   account,
-  appAccess,
   applications,
   auditEvents,
   classMemberships,
@@ -62,10 +61,6 @@ export async function applyDirectorySeed(seed: DirectorySeed, runtimeConfig: Run
         }
       }
     }
-
-    const previousAccess = seededPersonIds.length
-      ? await tx.select().from(appAccess).where(inArray(appAccess.personId, seededPersonIds))
-      : [];
 
     for (const person of seed.people) {
       const normalizedLoginEmail = normalizedLoginEmails.get(person.id) ?? null;
@@ -291,33 +286,6 @@ export async function applyDirectorySeed(seed: DirectorySeed, runtimeConfig: Run
           target: applications.clientId,
           set: { displayName: application.displayName, publicOrigin: application.publicOrigin ?? null, enabled: application.enabled, updatedAt: now },
         });
-    }
-
-    for (const personId of seededPersonIds) {
-      const desired = seed.appAccess.filter((access) => access.personId === personId);
-      if (desired.length) {
-        await tx.delete(appAccess).where(and(eq(appAccess.personId, personId), notInArray(appAccess.clientId, desired.map((access) => access.clientId))));
-      } else await tx.delete(appAccess).where(eq(appAccess.personId, personId));
-      for (const access of desired) {
-        await tx
-          .insert(appAccess)
-          .values({ ...access, updatedAt: now })
-          .onConflictDoUpdate({ target: [appAccess.personId, appAccess.clientId], set: { status: access.status, updatedAt: now } });
-      }
-    }
-
-    const activePairs = new Set(seed.appAccess.filter((access) => access.status === "active").map((access) => `${access.personId}:${access.clientId}`));
-    const revokedPairs = new Set([
-      ...previousAccess.filter((access) => !activePairs.has(`${access.personId}:${access.clientId}`)).map((access) => `${access.personId}:${access.clientId}`),
-      ...seed.appAccess.filter((access) => access.status === "revoked").map((access) => `${access.personId}:${access.clientId}`),
-    ]);
-    for (const pair of revokedPairs) {
-      const separator = pair.lastIndexOf(":");
-      const personId = pair.slice(0, separator);
-      const clientId = pair.slice(separator + 1);
-      await tx.delete(oauthAccessToken).where(and(eq(oauthAccessToken.userId, personId), eq(oauthAccessToken.clientId, clientId)));
-      await tx.delete(oauthRefreshToken).where(and(eq(oauthRefreshToken.userId, personId), eq(oauthRefreshToken.clientId, clientId)));
-      await tx.delete(oauthConsent).where(and(eq(oauthConsent.userId, personId), eq(oauthConsent.clientId, clientId)));
     }
 
     const disabledPersonIds = seed.people.filter((person) => person.status === "disabled").map((person) => person.id);

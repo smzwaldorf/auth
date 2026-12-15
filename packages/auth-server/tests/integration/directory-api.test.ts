@@ -39,14 +39,13 @@ const serverSecret = "synthetic-cms-server-secret-at-least-32-characters";
 process.env.CMS_OIDC_CLIENT_SECRET = serverSecret;
 
 const school = { code: "directory-api-test-school", displayName: "Directory API test school" };
-const resourceSeed = validateDirectorySeed({ version: 1, school, people: [], families: [], classes: [], appAccess: [], applications: [] });
+const resourceSeed = validateDirectorySeed({ version: 1, school, people: [], families: [], classes: [], applications: [] });
 const cms = validateDirectorySeed({
   version: 1,
   school,
   people: [],
   families: [],
   classes: [],
-  appAccess: [],
   applications: [
     {
       clientId: "email-cms",

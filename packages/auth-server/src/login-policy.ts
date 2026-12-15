@@ -2,6 +2,8 @@ import { and, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import type { Database } from "./db/database.js";
 import { loginInvitations, people, personRoles, user } from "./db/schema.js";
 import type { RuntimeConfig } from "./runtime-config.js";
+import { validDevelopmentIdentity } from "./development/identity.js";
+import { isDevelopmentIdentity } from "./development/policy.js";
 import { normalizeEmail } from "./seed/model.js";
 
 export function stagingRoleAllowed(email: string, roles: Array<{ role: string }>, config: RuntimeConfig): boolean {
@@ -11,7 +13,7 @@ export function stagingRoleAllowed(email: string, roles: Array<{ role: string }>
   return false;
 }
 
-export async function loginAllowed(db: Database, config: RuntimeConfig, userId: string): Promise<boolean> {
+export async function loginAllowed(db: Pick<Database, "select">, config: RuntimeConfig, userId: string): Promise<boolean> {
   const [row] = await db.select({ email: user.email, personEmail: people.normalizedLoginEmail, invitationEmail: loginInvitations.normalizedEmail })
     .from(user).innerJoin(people, sql`${people.id}::text = ${user.id}`)
     .innerJoin(loginInvitations, eq(loginInvitations.personId, people.id))
@@ -24,4 +26,11 @@ export async function loginAllowed(db: Database, config: RuntimeConfig, userId: 
     return stagingRoleAllowed(row.email, roles, config);
   }
   return true;
+}
+
+// Synthetic accounts must satisfy their stricter local-only identity checks.
+export function sessionAllowed(db: Pick<Database, "select">, config: RuntimeConfig, id: string) {
+  return isDevelopmentIdentity(id)
+    ? validDevelopmentIdentity(db, config, id)
+    : loginAllowed(db, config, id);
 }

@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Database } from "../db/database.js";
 import type { RuntimeConfig } from "../runtime-config.js";
-import { people, families, classes, familyMemberships, classMemberships, personRoles, session, auditEvents } from "../db/schema.js";
-import { isAdmin } from "./service.js";
+import { people, families, classes, familyMemberships, classMemberships, personRoles, auditEvents } from "../db/schema.js";
+import { requireAdminWrite } from "./authorization.js";
 import { AdminError } from "./model.js";
 import { isDevelopmentIdentity } from "../development/policy.js";
 import { t } from "./i18n.js";
@@ -188,9 +188,7 @@ export function relationshipService(db: Database, config: RuntimeConfig) {
   async function save(actorId: string, sessionId: string, raw: RelationshipInput) {
     const input = relationshipInput.parse(raw);
     return db.transaction(async tx => {
-      await tx.execute(sql`select pg_advisory_xact_lock(73692041)`);
-      const [live] = await tx.select().from(session).where(and(eq(session.id, sessionId), eq(session.userId, actorId), sql`${session.expiresAt} > now()`));
-      if (!live || !(await isAdmin(tx, config, actorId))) throw new AdminError(t("Administrator access is no longer active."), 403);
+      await requireAdminWrite(tx, config, actorId, sessionId);
       const data = await relationshipSnapshot(tx);
       if (data.version !== input.version) throw new AdminError(t("Directory records changed. Reload and review before saving."), 409);
       const ix = indexSnapshot(data);

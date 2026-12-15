@@ -3,8 +3,7 @@ import { readFile } from "node:fs/promises";
 import { parse } from "dotenv";
 import pg from "pg";
 import { spawn } from "node:child_process";
-const env = parse(await readFile(".env", "utf8"));
-const url = new URL(env.DATABASE_URL);
+const url = new URL(process.env.DATABASE_URL ?? parse(await readFile(".env", "utf8")).DATABASE_URL);
 if (!["localhost", "127.0.0.1"].includes(url.hostname))
   throw Error("Loopback database required");
 const pool = new pg.Pool({ connectionString: url.href });

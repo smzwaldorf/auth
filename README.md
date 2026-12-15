@@ -92,7 +92,7 @@ See [Architecture](/Users/harryworld/Developer/smzwaldorf/smz-auth/docs/ARCHITEC
 
 ## CMS registration and coordinated logout (2026-09-12)
 
-Set production `CMS_ORIGIN=https://smz-cms.pages.dev` to enable the public `email-cms` client. Commit-triggered CI registers the exact `/auth/callback`, `/login` and `/logout/local` URLs with Authorization Code + PKCE and directory scopes. It does not import people or grant anyone application admission. CMS owns a separate uncached Hyperdrive to the `smz-cms` logical database on the existing cluster; Auth keeps its existing `smz-auth` binding.
+Set production `CMS_ORIGIN=https://smz-cms.pages.dev` to enable the public `email-cms` client. Commit-triggered CI registers the exact `/auth/callback`, `/login` and `/logout/local` URLs with Authorization Code + PKCE and directory scopes. Registration makes the client available to eligible adults without importing people. CMS owns a separate uncached Hyperdrive to the `smz-cms` logical database on the existing cluster; Auth keeps its existing `smz-auth` binding.
 
 The registered logout coordinator supports all enabled trusted clients, preserving App A/B aliases. It deletes the initiating central session's linked grants transactionally, leaves other devices' sessions intact, and verifies live session IDs on directory requests. Cleanup frames require exact registered origins and one-time state; unconfirmed cleanup is reported after 3.5 seconds. App A's deployed `/logout/local` headers permit only Auth framing. App B clears its cookie chunks and acknowledges Auth without following a caller redirect. Browser restrictions may prevent third-party local cleanup, but cannot restore central authorization.
 
@@ -100,9 +100,11 @@ Release validation includes PostgreSQL integration tests for CMS/App A/App B ini
 
 To connect a new website, open **Admin → Site access → Add application**. The setup page provides the OIDC configuration for browser or server apps. See [application setup](docs/ADMIN.md#add-an-application).
 
-## Application admission policy (2026-09-14)
+## Application access
 
-This supersedes earlier per-client and per-site grant descriptions in this document. All approved, active adult accounts automatically have access to all enabled registered applications, including new clients. Legacy app_access rows are ignored for admission. Account status, login approval, staging restrictions, and OAuth/application enabled flags remain enforced. Each consuming application owns its action permissions. Admin now lists applications and configures clients without per-user grant controls.
+An active adult with a matching Auth identity and valid invitation can sign in to any enabled, registered client. Staging also checks its configured accounts and roles. Each app controls what a signed-in user may do. Hiding a launcher link only changes navigation.
+
+Directory seeds no longer need `appAccess`. The CLI accepts old lists of active grants and rejects requested revocations because they cannot restrict an individual app. Existing `directory.app_access` rows are preserved and ignored. To block a user across apps, disable the account.
 
 ## Repeatable newsletter demo
 

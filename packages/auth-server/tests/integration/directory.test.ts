@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { count, eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { closeDatabase, db } from "../../src/db/client.js";
-import { appAccess, applications, auditEvents, classMemberships, loginInvitations, oauthClient, people, user } from "../../src/db/schema.js";
+import { appAccess, auditEvents, classMemberships, loginInvitations, oauthAccessToken, people, user } from "../../src/db/schema.js";
 import { getAccessContext } from "../../src/directory/access-context.js";
 import { applyDirectorySeed } from "../../src/seed/apply.js";
 import { normalizeEmail, validateDirectorySeed } from "../../src/seed/model.js";
@@ -74,19 +74,22 @@ describe.runIf(enabled).sequential("live PostgreSQL directory", () => {
     await db.update(classMemberships).set({ status: "active" }).where(eq(classMemberships.id, gradeFourMembershipId));
   });
 
-  it("ignores legacy grant revocation while enforcing disabled applications", async () => {
-    const [previousGrant] = await db.select({ status: appAccess.status }).from(appAccess).where(eq(appAccess.personId, adultId));
-    const [previousApplication] = await db.select({ enabled: applications.enabled }).from(applications).where(eq(applications.clientId, "vite-app"));
-    const [previousClient] = await db.select({ disabled: oauthClient.disabled }).from(oauthClient).where(eq(oauthClient.clientId, "vite-app"));
+  it("leaves legacy grants and current tokens untouched on reseed", async () => {
+    const clientId = "vite-app", tokenId = crypto.randomUUID();
+    const pair = and(eq(appAccess.personId, adultId), eq(appAccess.clientId, clientId));
+    const [original] = await db.select().from(appAccess).where(pair);
     try {
-      await db.update(appAccess).set({ status: "revoked" }).where(eq(appAccess.personId, adultId));
-      expect(await getAccessContext(adultId, "vite-app")).not.toBeNull();
-      await db.update(applications).set({ enabled: false }).where(eq(applications.clientId, "vite-app"));
-      expect(await getAccessContext(adultId, "vite-app")).toBeNull();
+      await db.insert(appAccess).values({ personId: adultId, clientId, status: "revoked" })
+        .onConflictDoUpdate({ target: [appAccess.personId, appAccess.clientId], set: { status: "revoked" } });
+      await db.insert(oauthAccessToken).values({ id: tokenId, userId: adultId, clientId, scopes: ["openid"] });
+      await applyDirectorySeed(seed);
+      expect(await db.select().from(appAccess).where(pair)).toMatchObject([{ status: "revoked" }]);
+      expect(await db.select().from(oauthAccessToken).where(eq(oauthAccessToken.id, tokenId))).toHaveLength(1);
+      expect(await getAccessContext(adultId, clientId)).not.toBeNull();
     } finally {
-      if (previousGrant) await db.update(appAccess).set({ status: previousGrant.status }).where(eq(appAccess.personId, adultId));
-      if (previousApplication) await db.update(applications).set({ enabled: previousApplication.enabled }).where(eq(applications.clientId, "vite-app"));
-      if (previousClient) await db.update(oauthClient).set({ disabled: previousClient.disabled }).where(eq(oauthClient.clientId, "vite-app"));
+      await db.delete(oauthAccessToken).where(eq(oauthAccessToken.id, tokenId));
+      if (original) await db.update(appAccess).set({ status: original.status }).where(pair);
+      else await db.delete(appAccess).where(pair);
     }
   });
 });

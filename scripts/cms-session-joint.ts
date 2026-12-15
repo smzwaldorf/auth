@@ -31,7 +31,7 @@ seed.people[0]!.invitation!.status='activated';
 if(browserTest)seed.people[0]!.roles.push('admin');
 seed.applications.push({clientId:'email-cms',displayName:'CMS',clientType:'public',publicOrigin:cmsOrigin,redirectUris:[`${cmsOrigin}/auth/callback`],postLogoutRedirectUris:[`${cmsOrigin}/login`],frontChannelLogoutUri:`${cmsOrigin}/logout/local`,scopes:['openid','profile','email','directory:access','offline_access']});
 seed.applications.push({...seed.applications.at(-1)!,clientId:'email-cms-server',clientType:'confidential',clientSecretEnv:'CMS_OIDC_CLIENT_SECRET',redirectUris:[`${cmsOrigin}/api/session/callback`]});
-seed.appAccess.push({personId:seed.people[0]!.id,clientId:'email-cms',status:'active'});
+
 await applyDirectorySeed(validateDirectorySeed(seed));
 await db.update(user).set({emailVerified:true}).where(eq(user.id,seed.people[0]!.id));
 const authConfig={...config,CMS_ORIGIN:cmsOrigin};

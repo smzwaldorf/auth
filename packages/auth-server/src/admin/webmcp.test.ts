@@ -6,7 +6,8 @@ import { AdminError } from "./model.js";
 const mocks = vi.hoisted(() => ({
   admin: vi.fn(), live: vi.fn(), session: vi.fn(), detail: vi.fn(), saveUser: vi.fn(), saveDirectory: vi.fn(), snapshot: vi.fn(),
 }));
-vi.mock("./service.js", () => ({ isAdmin: mocks.admin, adminService: () => ({ detail: mocks.detail, save: mocks.saveUser }) }));
+vi.mock("./authorization.js", () => ({ isAdmin: mocks.admin }));
+vi.mock("./service.js", () => ({ adminService: () => ({ detail: mocks.detail, save: mocks.saveUser }) }));
 vi.mock("../global-logout.js", () => ({ hasLiveSession: mocks.live }));
 vi.mock("./relationships.js", async importOriginal => ({ ...await importOriginal<typeof import("./relationships.js")>(), relationshipService: () => ({ snapshot: mocks.snapshot, save: mocks.saveDirectory }) }));
 import { adminRoutes } from "./routes.js";
@@ -95,7 +96,7 @@ describe("WebMCP authorization and service contract", () => {
     mocks.saveUser.mockResolvedValue(id);
     const user = { id, displayName: "Adult", email: "a@example.test", roles: ["parent"], status: "active", version: "2026-10-15T00:00:00.000Z" };
     expect((await request("smz_save_user", user)).status).toBe(200);
-    expect(mocks.saveUser).toHaveBeenCalledWith(id, "session", id, expect.objectContaining({ version: user.version, sites: [] }));
+    expect(mocks.saveUser).toHaveBeenCalledWith(id, "session", id, expect.objectContaining({ version: user.version }));
     mocks.saveDirectory.mockResolvedValue({ path: `/admin/families/${id}` });
     expect((await request("smz_save_directory", { kind: "families", displayName: "Family", code: "F1", version: "a".repeat(64) })).status).toBe(200);
     expect(mocks.saveDirectory).toHaveBeenCalledWith(id, "session", expect.objectContaining({ version: "a".repeat(64) }));

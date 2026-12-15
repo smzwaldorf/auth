@@ -1,10 +1,10 @@
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
-import { and, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import { createGlobalLogout } from "./global-logout.js";
-import { loginAllowed } from "./login-policy.js";
+import { loginAllowed, sessionAllowed } from "./login-policy.js";
 import { magicLinkPlugins } from "./magic-link/plugin.js";
 import type { LoginMailer } from "./magic-link/mail.js";
 import { jwt } from "better-auth/plugins";
@@ -12,48 +12,18 @@ import { jwt } from "better-auth/plugins";
 import { createAuditRecorder } from "./audit-service.js";
 import { runtimeUrls, type RuntimeConfig } from "./runtime-config.js";
 import type { Database } from "./db/database.js";
-import { loginInvitations, people, user } from "./db/schema.js";
+import { loginInvitations, user } from "./db/schema.js";
 import * as schema from "./db/schema.js";
 import { createDirectory } from "./directory/service.js";
 import { normalizeEmail } from "./seed/model.js";
 
 import { createDevelopmentLogin } from "./development/plugin.js";
 import { isDevelopmentIdentity } from "./development/policy.js";
-import { validDevelopmentIdentity } from "./development/identity.js";
 
 export function createAuth(config: RuntimeConfig, db: Database, localDevelopmentRequests = new WeakSet<Request>(), mailer?: LoginMailer) {
   const { directoryAudience, trustedClientIds, authOrigin } = runtimeUrls(config);
   const recordAuditEvent = createAuditRecorder(db);
   const { hasLiveAppAccess } = createDirectory(db, config);
-  async function activeInvitationForUser(userId: string) {
-    const now = new Date();
-    const [row] = await db
-      .select({
-        invitationId: loginInvitations.id,
-        invitationEmail: loginInvitations.normalizedEmail,
-        personEmail: people.normalizedLoginEmail,
-        authEmail: user.email,
-        personStatus: people.status,
-        personKind: people.kind,
-      })
-      .from(loginInvitations)
-      .innerJoin(people, eq(people.id, loginInvitations.personId))
-      .innerJoin(user, sql`${user.id} = ${loginInvitations.personId}::text`)
-      .where(
-        and(
-          eq(loginInvitations.personId, userId),
-          inArray(loginInvitations.status, ["pending", "activated"]),
-          or(isNull(loginInvitations.expiresAt), gt(loginInvitations.expiresAt, now)),
-        ),
-      )
-      .limit(1);
-    return row?.personStatus === "active" &&
-      row.personKind === "adult" &&
-      row.invitationEmail === row.personEmail &&
-      row.invitationEmail === normalizeEmail(row.authEmail)
-      ? row
-      : null;
-  }
 
   function accessDenied(message: string): APIError {
     return new APIError("FORBIDDEN", { message, error: "access_denied" });
@@ -137,7 +107,7 @@ export function createAuth(config: RuntimeConfig, db: Database, localDevelopment
               await recordAuditEvent({ eventType: "identity.login.denied", actor: "better-auth", personId: newAccount.userId, detail: { reason: "provider_not_allowed" } });
               throw accessDenied("Google is the only enabled identity provider");
             }
-            if (!(await activeInvitationForUser(newAccount.userId)) || !(await loginAllowed(db, config, newAccount.userId))) {
+            if (!(await loginAllowed(db, config, newAccount.userId))) {
               await recordAuditEvent({ eventType: "identity.login.denied", actor: "better-auth", personId: newAccount.userId, detail: { reason: "invitation_inactive" } });
               throw accessDenied("This login invitation is missing, expired, or inactive");
             }
@@ -150,7 +120,7 @@ export function createAuth(config: RuntimeConfig, db: Database, localDevelopment
               await tx
                 .update(loginInvitations)
                 .set({ status: "activated", activatedAt: now, updatedAt: now })
-                .where(eq(loginInvitations.personId, newAccount.userId));
+                .where(and(eq(loginInvitations.personId, newAccount.userId), eq(loginInvitations.status, "pending")));
               await tx.update(user).set({ emailVerified: true, updatedAt: now }).where(eq(user.id, newAccount.userId));
             });
             await recordAuditEvent({ eventType: "identity.google.linked", actor: "better-auth", personId: newAccount.userId });
@@ -160,16 +130,8 @@ export function createAuth(config: RuntimeConfig, db: Database, localDevelopment
       session: {
         create: {
           before: async (newSession) => {
-            if (isDevelopmentIdentity(newSession.userId) && !(await validDevelopmentIdentity(db, config, newSession.userId))) throw accessDenied("Development identity disabled");
-            if (!isDevelopmentIdentity(newSession.userId) && !(await loginAllowed(db, config, newSession.userId))) throw accessDenied("Login invitation or account access is inactive");
-            const [person] = await db
-              .select({ status: people.status, kind: people.kind })
-              .from(people)
-              .where(eq(people.id, newSession.userId))
-              .limit(1);
-            if (!person || person.kind !== "adult" || person.status !== "active") {
-              await recordAuditEvent({ eventType: "identity.login.denied", actor: "better-auth", personId: newSession.userId, detail: { reason: "person_inactive_or_student" } });
-              throw accessDenied("This person cannot authenticate");
+            if (!(await sessionAllowed(db, config, newSession.userId))) {
+              throw accessDenied("Login invitation or account access is inactive");
             }
             return { data: newSession };
           },

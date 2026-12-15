@@ -9,12 +9,10 @@ import { addStagingIdentities, approvedStagingIdentities, stagingIdentityMigrati
 import { applyDirectorySeed } from "../../src/seed/apply.js";
 import { validateDirectorySeed } from "../../src/seed/model.js";
 import { loginAllowed } from "../../src/login-policy.js";
-import { grantStagingCmsAccess, stagingCmsMigration } from "../../src/seed/staging-cms-access.js";
 import { createDirectory } from "../../src/directory/service.js";
 const emails = approvedStagingIdentities.map(p => p.email);
 const selectedConfig = { ...config, STAGING_ADMIN_EMAIL: emails[0]!, STAGING_PARENT_EMAIL: emails[1]! };
 async function cleanup() {
-  await db.delete(auditEvents).where(eq(auditEvents.eventType, stagingCmsMigration));
   await db.delete(people).where(inArray(people.normalizedLoginEmail, emails));
   await db.delete(user).where(inArray(user.email, emails));
   await db.delete(auditEvents).where(eq(auditEvents.eventType, stagingIdentityMigration));
@@ -29,7 +27,7 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("approved staging
   });
   beforeEach(cleanup);
   afterAll(async () => { await cleanup(); await closeDatabase(); });
-  it("adds exactly the confirmed roles and demo grants, preserving other people", async () => {
+  it("adds only the confirmed identities and roles without application grants", async () => {
     const before = await db.select().from(people);
     await addStagingIdentities(db);
     expect(await db.select().from(people)).toHaveLength(before.length + 2);
@@ -37,16 +35,15 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("approved staging
       const [person] = await db.select().from(people).where(eq(people.normalizedLoginEmail, expected.email));
       expect(await loginAllowed(db, selectedConfig, person!.id)).toBe(true);
       expect((await db.select().from(personRoles).where(eq(personRoles.personId, person!.id))).map(r => r.role)).toEqual([expected.role]);
-      expect((await db.select().from(appAccess).where(eq(appAccess.personId, person!.id))).map(a => a.clientId).sort()).toEqual(["express-app", "vite-app"]);
+      expect((await db.select().from(appAccess).where(eq(appAccess.personId, person!.id)))).toHaveLength(0);
       if (expected.role === "parent") {
         await db.insert(personRoles).values({ personId: person!.id, role: "admin" });
         expect(await loginAllowed(db, selectedConfig, person!.id)).toBe(false);
       }
     }
   });
-  it("grants both CMS clients without changing roles and preserves later revocation", async () => {
+  it("allows both enabled CMS clients without provisioning grants", async () => {
     await addStagingIdentities(db);
-    await grantStagingCmsAccess(db);
     for (const { email, role } of approvedStagingIdentities) {
       const [person] = await db.select().from(people).where(eq(people.normalizedLoginEmail, email));
       const directory = createDirectory(db, selectedConfig);
@@ -54,9 +51,6 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("approved staging
       expect(await directory.hasLiveAppAccess(person!.id, "email-cms-server")).toBe(true);
       expect((await db.select().from(personRoles).where(eq(personRoles.personId, person!.id))).map(r => r.role)).toEqual([role]);
     }
-    await db.update(appAccess).set({ status: "revoked" }).where(eq(appAccess.clientId, "email-cms"));
-    await grantStagingCmsAccess(db);
-    expect((await db.select().from(appAccess).where(eq(appAccess.clientId, "email-cms"))).every(a => a.status === "revoked")).toBe(true);
   });
   it("is idempotent and never restores a revoked invitation", async () => {
     await addStagingIdentities(db);

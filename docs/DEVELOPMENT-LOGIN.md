@@ -21,7 +21,7 @@ ENABLE_DEV_LOGIN=true
 DEV_LOGIN_DATABASE_NAME=smz_identity_dev
 ```
 
-Also set `DATABASE_URL` to the separate loopback PostgreSQL database `smz_identity_dev`, using your local credentials. Do not use the original identity database or a hosted database. Apply existing migrations, register the local CMS client with `npx tsx packages/auth-server/src/seed/deploy-apps.ts` (leave `DEPLOY_DEMO_APPS=false`), then run `npm run development:seed -w @smz/auth-server`. The seeder verifies existing synthetic records and refuses collisions, changed roles or revoked grants; it does not overwrite existing people.
+Also set `DATABASE_URL` to the separate loopback PostgreSQL database `smz_identity_dev`, using your local credentials. Do not use the original identity database or a hosted database. Apply existing migrations, register the local CMS client with `npx tsx packages/auth-server/src/seed/deploy-apps.ts` (leave `DEPLOY_DEMO_APPS=false`), then run `npm run development:seed -w @smz/auth-server`. The seeder verifies existing synthetic records and refuses collisions, changed roles or revoked invitations; it does not overwrite existing people.
 
 Start with `npm run dev:auth`. Open CMS at `http://localhost:5173` and start its normal sign-in flow. The chooser will show full-width Admin and Parent buttons. Use normal logout before switching accounts. Visiting `/sign-in` without an application request returns to the launcher.
 

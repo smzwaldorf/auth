@@ -1,4 +1,4 @@
-> Session update (2026-09-13): CMS now has a confidential `email-cms-server` client for its backend session. Its fixed admission mapping reuses the existing `email-cms` grant and additionally requires the server application to be enabled. No new person grants are created. The public client remains registered for old open tabs during cutover.
+> CMS uses the confidential `email-cms-server` client for backend sessions. Both CMS clients follow the same rules as other registered applications.
 
 Magic-link login now coexists with Google; see [setup and validation](MAGIC-LINK.md). The existing hosted deployment is staging; Actions still deploy through the historical GitHub `production` environment, which holds the live secrets, until they are migrated to the prepared `staging` environment. `NODE_ENV=production` still enforces hosted security settings.
 >
@@ -12,13 +12,13 @@ Magic-link login now coexists with Google; see [setup and validation](MAGIC-LINK
 
 ## Ownership
 
-SMZ Identity owns authentication, adult/student identity records, school roles, family relationships, class memberships, and per-application admission. Applications receive a stable central `sub` and query the live directory API for current school context.
+SMZ Identity owns authentication, adult/student identity records, school roles, family relationships, class memberships, and client registration. Applications receive a stable central `sub` and query the live directory API for current school context.
 
 Applications still own action-level authorization and domain data. A `teacher` role or effective class scope is context, not permission to edit, publish, bill, deliver, or administer data in every app.
 
 ## Central user administration
 
-The Auth service serves `/admin` using its existing Better Auth session. A live directory `admin` role plus current login eligibility authorizes directory user administration. Changes are transactional and audited; edits to other users revoke their central sessions and OAuth tokens. The `/admin/applications` view groups registrations by normalized site origin and manages access for all current login clients at a site. Site revocation removes those clients’ OAuth grants while preserving the central session and unrelated sites. Existing mixed grants remain visible as Partial until explicitly reconciled. The user editor uses the same groups; configuration fingerprints reject stale client membership. Runtime admission remains per-client, with the existing shared CMS admission mapping. The panel manages adult approval, roles, and application admission, while family/class relationships remain seed-managed. See [User administration](ADMIN.md) for access, constraints, and validation.
+The Auth service serves `/admin` using its existing Better Auth session. A live directory `admin` role plus current login eligibility authorizes directory user administration. Changes are transactional and audited; edits to other users revoke their central sessions and OAuth tokens. Administrators manage people, roles, family links and classes in the directory. The Applications page controls client registration and launcher visibility. See [User administration](ADMIN.md).
 
 ## Token and request flow
 
@@ -45,7 +45,7 @@ sequenceDiagram
   App->>Auth: code + verifier + resource
   Auth-->>App: ID token + directory-audience access token
   App->>Auth: GET access-context with Bearer token
-  Auth->>DB: live roles, family, student, class, app-access query
+  Auth->>DB: live roles, family, student, class and client status
   Auth-->>App: minimal relationship IDs and effective class scopes
 ```
 
@@ -54,13 +54,13 @@ ID tokens contain stable identity claims only. Mutable roles, families, related 
 ## Database schemas
 
 - `auth`: Better Auth users, encrypted Google accounts, sessions, verification state, JWKS, OAuth clients, consents, access tokens, and refresh tokens.
-- `directory`: people, multi-role assignments, families/memberships, classes/memberships, application registration mirror, per-person app access, login invitations, and append-only audit events.
+- `directory`: people, multi-role assignments, families/memberships, classes/memberships, application registrations, login invitations, and append-only audit events.
 
 An authenticating adult’s `directory.people.id`, Better Auth `auth.user.id`, and OIDC `sub` are the same UUID. Students have directory people rows but no auth user rows.
 
 ## Security boundaries
 
-- Only seeded, trusted clients exist; dynamic registration is disabled.
+- Administrators and deployment scripts register trusted clients. Public dynamic registration is disabled.
 - Authorization Code + PKCE S256 is required for public and confidential clients.
 - Exact redirect URIs are stored in PostgreSQL.
 - The Vite origin is read live from the registered application before CORS is granted.
@@ -72,25 +72,24 @@ Better Auth and its OAuth Provider use version 1.7.2. The directory API is a per
 
 Cloudflare Pages serves App A; Workers run Auth and App B. Only Auth connects to PlanetScale through an uncached Hyperdrive pool. The `smzwaldorf` cluster contains the `smz-auth` and empty `smz-cms` logical databases. App A uses browser session storage. App B uses encrypted, expiring HttpOnly cookies and exchanges tokens server-side. Neither test client has database bindings or credentials. Both call Auth's directory API for access checks. The Node entrypoints share the application factories.
 
-The commit-triggered workflow validates all components. With `DEPLOY_DEMO_APPS=true` and the Auth database configuration, it registers both OIDC clients, ensures the Pages project exists, and publishes all three services. Client registration never imports example people or grants directory access. Direct sign-in visits without an application request return to the launcher. Production provisioning, migration-history checks, secret rotation, backups, and real-Google release checks are documented in [Cloudflare deployment](CLOUDFLARE.md).
+The commit-triggered workflow validates all components. With `DEPLOY_DEMO_APPS=true` and the Auth database configuration, it registers both OIDC clients, ensures the Pages project exists, and publishes all three services. Client registration does not import example people. Direct sign-in visits without an application request return to the launcher. Production provisioning, migration-history checks, secret rotation, backups, and real-Google release checks are documented in [Cloudflare deployment](CLOUDFLARE.md).
 
-## Future `email-cms` contract
+## Consuming applications
 
-`../email-cms` is intentionally unchanged. Its articles, newsletters, delivery state, and action permissions remain local.
-
-A later migration may map the central `sub` to existing local users and have the backend call `GET /api/directory/v1/me/access-context`. That migration must preserve current local authorization/RLS until the backend-owned reader work and the cumulative `student_class_enrollment` schema are reconciled. Central school-directory ownership does not justify directly replacing current `auth.uid()` references or family foreign keys.
-
+Auth owns the current school directory. Forms uses the live guardian relationships to authorize a family response. It keeps the roster and class snapshot for each activity so historical reports stay consistent. CMS owns articles, newsletters and delivery. Neither application needs a separate list of people allowed to sign in.
 
 ## CMS registration and coordinated logout (2026-09-12)
 
-Set production `CMS_ORIGIN=https://smz-cms.pages.dev` to enable the public `email-cms` client. Commit-triggered CI registers the exact `/auth/callback`, `/login` and `/logout/local` URLs with Authorization Code + PKCE and directory scopes. It does not import people or grant anyone application admission. CMS owns a separate uncached Hyperdrive to the `smz-cms` logical database on the existing cluster; Auth keeps its existing `smz-auth` binding.
+Set production `CMS_ORIGIN=https://smz-cms.pages.dev` to enable the public `email-cms` client. Commit-triggered CI registers the exact `/auth/callback`, `/login` and `/logout/local` URLs with Authorization Code + PKCE and directory scopes. Registration makes the client available to eligible adults without importing people. CMS owns a separate uncached Hyperdrive to the `smz-cms` logical database on the existing cluster; Auth keeps its existing `smz-auth` binding.
 
 The registered logout coordinator supports all enabled trusted clients, preserving App A/B aliases. It deletes the initiating central session's linked grants transactionally, leaves other devices' sessions intact, and verifies live session IDs on directory requests. Cleanup frames require exact registered origins and one-time state; unconfirmed cleanup is reported after 3.5 seconds. App A's deployed `/logout/local` headers permit only Auth framing. App B clears its cookie chunks and acknowledges Auth without following a caller redirect. Browser restrictions may prevent third-party local cleanup, but cannot restore central authorization.
 
 Release validation includes PostgreSQL integration tests for CMS/App A/App B initiation, token and refresh rejection, other-device preservation, invalid returns and database failures. Production Google/browser verification remains a separate release check.
 
-Administrator-created application clients are registered transactionally through the site admin panel, with exact same-site callback URLs, PKCE, and directory resource permission. Browser trusted origins and launcher entries read enabled registrations at runtime. Registration never grants user admission; site access remains an explicit administrator action. Confidential client secrets are displayed once and persisted only as hashes.
+Administrator-created application clients are registered transactionally through the site admin panel, with exact same-site callback URLs, PKCE, and directory resource permission. Browser trusted origins and launcher entries read enabled registrations at runtime. Confidential client secrets are displayed once and persisted only as hashes.
 
-## Application admission policy (2026-09-14)
+## Application access
 
-This supersedes earlier per-client and per-site grant descriptions in this document. All approved, active adult accounts automatically have access to all enabled registered applications, including new clients. Legacy app_access rows are ignored for admission. Account status, login approval, staging restrictions, and OAuth/application enabled flags remain enforced. Each consuming application owns its action permissions. Admin now lists applications and configures clients without per-user grant controls.
+An active adult with a matching Auth identity and valid invitation can sign in to any enabled, registered client. Staging also checks its configured accounts and roles. Each app controls what a signed-in user may do. Hiding a launcher link only changes navigation.
+
+Directory seeds no longer need `appAccess`. The CLI accepts old lists of active grants and rejects requested revocations because they cannot restrict an individual app. Existing `directory.app_access` rows are preserved and ignored. To block a user across apps, disable the account.
