@@ -2,9 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { and, count, eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { closeDatabase, db } from "../../src/db/client.js";
+import { config } from "../../src/config.js";
+import { createDirectory } from "../../src/directory/service.js";
+import { closeDatabase, db, pool } from "../../src/db/client.js";
 import { appAccess, auditEvents, classMemberships, loginInvitations, oauthAccessToken, people, user } from "../../src/db/schema.js";
 import { getAccessContext } from "../../src/directory/access-context.js";
 import { applyDirectorySeed } from "../../src/seed/apply.js";
@@ -28,6 +30,22 @@ describe.runIf(enabled).sequential("live PostgreSQL directory", () => {
       relatedStudentIds: ["10000000-0000-4000-8000-000000000002"],
       classScopes: { parent: ["G4"], teacher: ["G6"], effective: ["G4", "G6"] },
     });
+  });
+
+  it("keeps live dual-role directory reads bounded", async () => {
+    const query = vi.spyOn(pool, "query");
+    try {
+      const directory = createDirectory(db, config);
+      const access = await directory.getAccessContext(adultId, "vite-app");
+      expect(query.mock.calls.length).toBeLessThanOrEqual(2);
+      query.mockClear();
+      const context = await directory.getDirectoryContext(adultId, "vite-app");
+      expect(context).toMatchObject(access!);
+      expect(context?.classScopes.effective).toEqual(["G4", "G6"]);
+      expect(query.mock.calls.length).toBeLessThanOrEqual(5);
+    } finally {
+      query.mockRestore();
+    }
   });
 
   it("is idempotent, including its audit record", async () => {

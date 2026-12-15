@@ -1,6 +1,6 @@
 import type { RuntimeConfig } from "../runtime-config.js";
 import { sessionAllowed } from "../login-policy.js";
-import { and, eq, gte, inArray, isNotNull, isNull, lte, or } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 
 import type { Database } from "../db/database.js";
 import {
@@ -140,78 +140,52 @@ function activeMemberships(at: Date) {
 }
 
 export function createDirectory(db: Database, config: RuntimeConfig) {
+  function enabledClient(clientId: string) {
+    return db.select({ id: applications.clientId }).from(applications)
+      .innerJoin(oauthClient, eq(oauthClient.clientId, applications.clientId))
+      .where(and(eq(applications.clientId, clientId), eq(applications.enabled, true), eq(oauthClient.disabled, false)));
+  }
+
   async function hasLiveAppAccess(personId: string, clientId: string): Promise<boolean> {
-    if (!(await sessionAllowed(db, config, personId))) return false;
-    const [row] = await db.select({ enabled: applications.enabled, disabled: oauthClient.disabled })
-      .from(applications).innerJoin(oauthClient, eq(oauthClient.clientId, applications.clientId))
-      .where(eq(applications.clientId, clientId)).limit(1);
-    return row?.enabled === true && row.disabled === false;
+    return await sessionAllowed(db, config, personId) && (await enabledClient(clientId)).length > 0;
   }
 
   async function getAccessContext(personId: string, clientId: string, at = new Date()): Promise<AccessContext | null> {
-    if (!(await hasLiveAppAccess(personId, clientId))) return null;
+    if (!(await sessionAllowed(db, config, personId))) return null;
     const { activeFamily, activeClass } = activeMemberships(at);
 
-    const [roles, ownFamilies, teacherClasses] = await Promise.all([
-      db.select({ role: personRoles.role }).from(personRoles).where(eq(personRoles.personId, personId)),
-      db
-        .select({ familyId: familyMemberships.familyId, relationship: familyMemberships.relationship })
-        .from(familyMemberships)
-        .innerJoin(families, and(eq(families.id, familyMemberships.familyId), eq(families.status, "active")))
-        .where(and(eq(familyMemberships.personId, personId), activeFamily)),
-      db
-        .select({ code: classes.code })
-        .from(classMemberships)
-        .innerJoin(classes, and(eq(classes.id, classMemberships.classId), eq(classes.status, "active")))
-        .innerJoin(personRoles, and(eq(personRoles.personId, classMemberships.personId), eq(personRoles.role, "teacher")))
-        .where(
-          and(
-            eq(classMemberships.personId, personId),
-            eq(classMemberships.relationship, "teacher"),
-            activeClass,
-          ),
-        ),
-    ]);
-
-    const familyIds = ownFamilies.map((membership) => membership.familyId);
-    const relatedStudents = familyIds.length
-      ? await db
-          .select({ personId: familyMemberships.personId })
-          .from(familyMemberships)
-          .innerJoin(people, and(eq(people.id, familyMemberships.personId), eq(people.kind, "student"), eq(people.status, "active")))
-          .where(
-            and(
-              inArray(familyMemberships.familyId, familyIds),
-              eq(familyMemberships.relationship, "child"),
-              activeFamily,
-            ),
-          )
-      : [];
-    const relatedStudentIds = [...new Set(relatedStudents.map((student) => student.personId))].sort();
-
-    const parentClasses = relatedStudentIds.length
-      ? await db
-          .select({ code: classes.code })
-          .from(classMemberships)
-          .innerJoin(classes, and(eq(classes.id, classMemberships.classId), eq(classes.status, "active")))
-          .where(
-            and(
-              inArray(classMemberships.personId, relatedStudentIds),
-              eq(classMemberships.relationship, "student"),
-              activeClass,
-            ),
-          )
-      : [];
-
-    return assembleAccessContext({
-      personId,
-      clientId,
-      roles: roles.map((role) => role.role),
-      ownFamilies,
-      relatedStudentIds,
-      parentClassCodes: parentClasses.map((schoolClass) => schoolClass.code),
-      teacherClassCodes: teacherClasses.map((schoolClass) => schoolClass.code),
-    });
+    // One snapshot for the five related sets. Separate aggregates avoid a
+    // roles × families × students × classes product for dual-role adults.
+    type Scope = Omit<Parameters<typeof assembleAccessContext>[0], "personId" | "clientId">;
+    const { rows: [scope] } = await db.execute<Scope>(sql`
+      WITH own AS (
+        SELECT family_id AS "familyId", relationship
+        FROM ${familyMemberships} JOIN ${families} ON families.id = family_id
+        WHERE person_id = ${personId} AND families.status = 'active' AND ${activeFamily}
+      ), students AS (
+        SELECT DISTINCT person_id
+        FROM ${familyMemberships} JOIN ${people} ON people.id = person_id
+        WHERE family_id IN (SELECT "familyId" FROM own) AND relationship = 'child'
+          AND people.kind = 'student' AND people.status = 'active' AND ${activeFamily}
+      ), members AS (
+        SELECT ${personId}::uuid AS person_id, 'teacher'::directory.class_relationship AS relationship
+        UNION ALL
+        SELECT person_id, 'student' FROM students
+      ), enrolled AS (
+        SELECT code, relationship
+        FROM members JOIN ${classMemberships} USING (person_id, relationship)
+        JOIN ${classes} ON classes.id = class_id
+        WHERE classes.status = 'active' AND ${activeClass}
+      )
+      SELECT
+        ARRAY(SELECT role::text FROM ${personRoles} WHERE person_id = ${personId}) AS roles,
+        COALESCE((SELECT json_agg(own) FROM own), '[]') AS "ownFamilies",
+        ARRAY(SELECT person_id FROM students) AS "relatedStudentIds",
+        ARRAY(SELECT code FROM enrolled WHERE relationship = 'student') AS "parentClassCodes",
+        ARRAY(SELECT code FROM enrolled WHERE relationship = 'teacher') AS "teacherClassCodes"
+      WHERE EXISTS ${enabledClient(clientId)}
+    `);
+    return scope ? assembleAccessContext({ personId, clientId, ...scope }) : null;
   }
 
   async function getDirectoryContext(personId: string, clientId: string) {
@@ -220,14 +194,57 @@ export function createDirectory(db: Database, config: RuntimeConfig) {
     if (!context) return null;
     const { activeFamily, activeClass } = activeMemberships(at);
     const admin = context.roles.includes("admin");
-    const classRows = await db.select({id:classes.id,code:classes.code,displayName:classes.displayName}).from(classes).where(and(eq(classes.status,"active"),admin?undefined:inArray(classes.code,context.classScopes.effective.length?context.classScopes.effective:[""])));
-    const classIds = classRows.map(r=>r.id);
-    const memberships = classIds.length ? await db.select({classId:classMemberships.classId,personId:classMemberships.personId,relationship:classMemberships.relationship}).from(classMemberships).innerJoin(people,eq(people.id,classMemberships.personId)).where(and(inArray(classMemberships.classId,classIds),activeClass,eq(people.status,"active"))) : [];
-    const links = await db.select({familyId:familyMemberships.familyId,personId:familyMemberships.personId,relationship:familyMemberships.relationship}).from(familyMemberships).innerJoin(families,eq(families.id,familyMemberships.familyId)).innerJoin(people,eq(people.id,familyMemberships.personId)).where(and(activeFamily,eq(families.status,"active"),eq(people.status,"active")));
-    const scoped = scopeDirectoryRows({ context, personId, classes: classRows, classMemberships: memberships, familyMemberships: links });
-    const persons = await db.select({id:people.id,displayName:people.displayName,kind:people.kind}).from(people).where(admin?eq(people.status,"active"):inArray(people.id,scoped.personIds));
-    const familyRows = await db.select({id:families.id,code:families.code,displayName:families.displayName}).from(families).where(and(eq(families.status,"active"),admin?undefined:inArray(families.id,scoped.allowedFamilyIds.length?scoped.allowedFamilyIds:["00000000-0000-0000-0000-000000000000"])));
-    return { ...context, directory: { people:persons, families:familyRows, classes:classRows, familyMemberships:scoped.familyMemberships, classMemberships:scoped.classMemberships } };
+    // Fetch only candidate memberships. Keep the final visibility check in
+    // scopeDirectoryRows, including children shared by multiple households.
+    const classRows = await db.select({
+      id: classes.id, code: classes.code, displayName: classes.displayName,
+      members: sql<DirectoryClassMembership[]>`coalesce(json_agg(json_build_object(
+        'classId', ${classes.id}, 'personId', ${people.id}, 'relationship', ${classMemberships.relationship}
+      )) filter (where ${people.id} is not null), '[]')`,
+    }).from(classes)
+      .leftJoin(classMemberships, and(eq(classMemberships.classId, classes.id), activeClass,
+        admin ? undefined : or(
+          inArray(classes.code, context.classScopes.teacher),
+          eq(classMemberships.relationship, "teacher"),
+          inArray(classMemberships.personId, context.relatedStudentIds),
+        )))
+      .leftJoin(people, and(eq(people.id, classMemberships.personId), eq(people.status, "active")))
+      .where(and(eq(classes.status, "active"), admin ? undefined : inArray(classes.code, context.classScopes.effective)))
+      .groupBy(classes.id);
+
+    const memberships = classRows.flatMap(row => row.members);
+    const students = memberships.filter(m => m.relationship === "student").map(m => m.personId);
+    const own = context.familyMemberships.map(m => m.familyId);
+    // ANY over the related IDs keeps the family primary-key lookup indexable
+    // even when the viewer has both personal and teaching relationships.
+    const relatedFamilies = db.select({ id: familyMemberships.familyId }).from(familyMemberships)
+      .where(and(activeFamily, eq(familyMemberships.relationship, "child"), inArray(familyMemberships.personId, students)));
+    const familyRows = await db.select({
+      id: families.id, code: families.code, displayName: families.displayName,
+      members: sql<DirectoryFamilyMembership[]>`coalesce(json_agg(json_build_object(
+        'familyId', ${families.id}, 'personId', ${people.id}, 'relationship', ${familyMemberships.relationship}
+      )) filter (where ${people.id} is not null), '[]')`,
+    }).from(families)
+      .leftJoin(familyMemberships, and(eq(familyMemberships.familyId, families.id), activeFamily))
+      .leftJoin(people, and(eq(people.id, familyMemberships.personId), eq(people.status, "active")))
+      .where(and(eq(families.status, "active"), admin ? undefined : or(
+        inArray(families.id, own), sql`${families.id} = any(array${relatedFamilies})`,
+      )))
+      .groupBy(families.id);
+    const scoped = scopeDirectoryRows({
+      context, personId, classes: classRows, classMemberships: memberships,
+      familyMemberships: familyRows.flatMap(row => row.members),
+    });
+    const persons = await db.select({ id: people.id, displayName: people.displayName, kind: people.kind })
+      .from(people).where(and(eq(people.status, "active"), admin ? undefined : inArray(people.id, scoped.personIds)));
+    const visibleFamilies = new Set(scoped.allowedFamilyIds);
+    return { ...context, directory: {
+      people: persons,
+      families: familyRows.filter(row => admin || visibleFamilies.has(row.id)).map(({ members, ...family }) => family),
+      classes: classRows.map(({ members, ...schoolClass }) => schoolClass),
+      familyMemberships: scoped.familyMemberships,
+      classMemberships: scoped.classMemberships,
+    } };
   }
 
   async function getDeliveryContacts(at = new Date()): Promise<DeliveryContact[]> {
