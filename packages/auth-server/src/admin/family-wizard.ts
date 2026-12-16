@@ -1,13 +1,14 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import type { Database } from "../db/database.js";
 import type { RuntimeConfig } from "../runtime-config.js";
 import { people, user, loginInvitations, personRoles, families, classes, familyMemberships, classMemberships, auditEvents } from "../db/schema.js";
 import { requireAdminWrite } from "./authorization.js";
+import { loginAddresses, loginEmailInput } from "../school-email.js";
 import { AdminError } from "./model.js";
 import { relationshipSnapshot } from "./relationships.js";
-import { escape as e, layout, pageHead } from "./views.js";
+import { escape as e, layout, loginEmailHint, pageHead, schoolDomainsView } from "./views.js";
 import { label, t } from "./i18n.js";
 
 const adultSchema = z.object({ id: z.union([z.uuid(), z.literal("")]), name: z.string().trim().max(120), email: z.union([z.string().trim().toLowerCase().email().max(254), z.literal("")]), relationship: z.enum(["father", "mother", "guardian"]) }).refine(a => a.id || (a.name && a.email), "Choose an existing adult or enter their name and email.");
@@ -16,6 +17,8 @@ type Draft = z.infer<typeof draftSchema>;
 type Snapshot = Awaited<ReturnType<typeof relationshipSnapshot>>;
 const steps = ["Add student", "Associate to class", "Choose family", "Parents and guardians", "Family graph", "Confirm creation"];
 export function familyWizard(db: Database, config: RuntimeConfig) {
+  const domains = config.SCHOOL_EMAIL_DOMAINS;
+  const newEmail = loginEmailInput(domains[0]);
   function sign(draft: Draft) {
     const payload = Buffer.from(JSON.stringify(draft)).toString("base64url");
     return `${payload}.${createHmac("sha256", config.BETTER_AUTH_SECRET).update(payload).digest("base64url")}`;
@@ -60,8 +63,8 @@ export function familyWizard(db: Database, config: RuntimeConfig) {
           const [p] = await tx.select().from(people).where(and(eq(people.id, personId), eq(people.status, "active"), eq(people.kind, "adult")));
           if (!p) throw new AdminError(t("A selected parent or guardian is no longer active."), 409);
         } else {
-          const [duplicate] = await tx.select().from(people).where(eq(people.normalizedLoginEmail, a.email));
-          if (duplicate) throw new AdminError(t("An account already uses {email}. Go back and select the existing adult.", { email: a.email }), 409);
+          const [duplicate] = await tx.select().from(people).where(inArray(people.normalizedLoginEmail, loginAddresses(a.email, domains)));
+          if (duplicate) throw new AdminError(t("An account already uses {email}. Go back and select the existing adult.", { email: duplicate.normalizedLoginEmail! }), 409);
           personId = randomUUID();
           await tx.insert(people).values({ id: personId, kind: "adult", displayName: a.name, normalizedLoginEmail: a.email });
           await tx.insert(user).values({ id: personId, name: a.name, email: a.email, emailVerified: false });
@@ -101,9 +104,9 @@ export function familyWizard(db: Database, config: RuntimeConfig) {
       d = { ...d, familyId, familyName };
       if (familyId) return { ...d, adults: [], step: 5 };
     } else if (d.step === 4 && action === "add") {
-      const a = adultSchema.parse({ id: body.adultId || "", name: body.adultName || "", email: body.adultEmail || "", relationship: body.relationship });
+      const a = adultSchema.parse({ id: body.adultId || "", name: body.adultName || "", email: body.adultEmail ? newEmail.parse(body.adultEmail) : "", relationship: body.relationship });
       if (a.id && !data.persons.some(p => p.id === a.id && p.kind === "adult" && p.status === "active")) throw new AdminError(t("Choose an active adult."));
-      if (d.adults.some(p => a.id ? p.id === a.id : !p.id && p.email === a.email)) throw new AdminError(t("This adult is already in the setup."));
+      if (d.adults.some(p => a.id ? p.id === a.id : !p.id && loginAddresses(a.email, domains).includes(p.email))) throw new AdminError(t("This adult is already in the setup."));
       if (d.adults.length >= 12) throw new AdminError(t("A setup can include up to 12 adults."));
       return { ...d, adults: [...d.adults, a] };
     } else if (d.step === 4 && action.startsWith("remove:")) {
@@ -118,7 +121,7 @@ export function familyWizard(db: Database, config: RuntimeConfig) {
     return data.familyLinks.filter(l => l.familyId === d.familyId && l.relationship !== "child" && l.status === "active" && (!l.startsOn || l.startsOn <= today) && (!l.endsOn || l.endsOn >= today) && data.persons.some(p => p.id === l.personId && p.status === "active"));
   }
   function view(d: Draft, data: Snapshot, error = "") {
-    const field = (name: string, label: string, value = "", type = "text") => `<label>${e(label)}<input name="${name}" type="${type}" maxlength="${type === "email" ? 254 : 120}" value="${e(value)}"></label>`;
+    const field = (name: string, label: string, value = "", type = "text") => `<label>${e(label)}<input name="${name}" type="text" ${type === "email" ? 'inputmode="email" autocapitalize="none" spellcheck="false" maxlength="254"' : 'maxlength="120"'} value="${e(value)}"></label>`;
     const selectedClass = data.classes.find(c => c.id === d.classId);
     const familyName = data.families.find(f => f.id === d.familyId)?.displayName || d.familyName;
     const adults = [...familyAdults(d, data).map(l => ({ name: data.persons.find(p => p.id === l.personId)!.displayName, relationship: l.relationship, existing: true })), ...d.adults.filter(a => !familyAdults(d, data).some(l => l.personId === a.id)).map(a => ({ name: data.persons.find(p => p.id === a.id)?.displayName || a.name, relationship: a.relationship, existing: false }))];
@@ -127,7 +130,7 @@ export function familyWizard(db: Database, config: RuntimeConfig) {
     if (d.step === 1) content = `<p>${e(t("Create a student record. Students do not receive login accounts."))}</p>${field("student", t("Student name"), d.student)}`;
     if (d.step === 2) content = `<label>${e(t("Class"))}<select name="classId"><option value="">${e(t("Choose a class"))}</option>${data.classes.filter(c => c.status === "active").map(c => `<option value="${c.id}" ${c.id === d.classId ? "selected" : ""}>${e(c.displayName)} (${e(c.code)})</option>`).join("")}</select></label>${!data.classes.some(c => c.status === "active") ? `<p>${t("No active classes. {link}, then return here.", { link: `<a href="/admin/classes/new" target="_blank">${e(t("Create a class"))}</a>` })}</p>` : ""}`;
     if (d.step === 3) content = `<label>${e(t("Family"))}<select name="familyId"><option value="">${e(t("Create a new family"))}</option>${data.families.filter(f => f.status === "active").map(f => `<option value="${f.id}" ${f.id === d.familyId ? "selected" : ""}>${e(f.displayName)} (${e(f.code)})</option>`).join("")}</select></label>${field("familyName", t("New family name (used only when creating a family)"), d.familyName || t("{student}'s Family", { student: d.student.slice(0, 111) }))}<p>${e(t("The suggested name comes from the first student. Existing families keep their name and members and skip the parent and guardian step."))}</p>`;
-    if (d.step === 4) content = `<p>${e(t("Add existing adults or create new parent accounts. No email will be sent. Existing family members stay connected."))}</p>${familyAdults(d, data).map(l => `<p>${e(data.persons.find(p => p.id === l.personId)?.displayName)} · ${e(rel(l.relationship))} · ${e(t("already in family"))}</p>`).join("")}${d.adults.map((a,i) => `<p>${e(data.persons.find(p => p.id === a.id)?.displayName || a.name)} · ${e(rel(a.relationship))} <button name="action" value="remove:${i}" formnovalidate>${e(t("Remove"))}</button></p>`).join("")}<fieldset><legend>${e(t("Add parent or guardian"))}</legend><label>${e(t("Existing adult"))}<select name="adultId"><option value="">${e(t("Create a new adult"))}</option>${data.persons.filter(p => p.kind === "adult" && p.status === "active").map(p => `<option value="${p.id}">${e(p.displayName)} · ${e(p.normalizedLoginEmail)}</option>`).join("")}</select></label>${field("adultName", t("New adult name"))}${field("adultEmail", t("New adult email"), "", "email")}<label>${e(t("Relationship"))}<select name="relationship"><option value="father">${e(t("Father"))}</option><option value="mother">${e(t("Mother"))}</option><option value="guardian">${e(t("Guardian"))}</option></select></label><button name="action" value="add">${e(t("Add adult to setup"))}</button></fieldset>`;
+    if (d.step === 4) content = `${schoolDomainsView(domains, true)}<p>${e(t("Add existing adults or create new parent accounts. No email will be sent. Existing family members stay connected."))}</p>${familyAdults(d, data).map(l => `<p>${e(data.persons.find(p => p.id === l.personId)?.displayName)} · ${e(rel(l.relationship))} · ${e(t("already in family"))}</p>`).join("")}${d.adults.map((a,i) => `<p>${e(data.persons.find(p => p.id === a.id)?.displayName || a.name)}${a.id ? "" : ` · ${e(a.email)}`} · ${e(rel(a.relationship))} <button name="action" value="remove:${i}" formnovalidate>${e(t("Remove"))}</button></p>`).join("")}<fieldset><legend>${e(t("Add parent or guardian"))}</legend><label>${e(t("Existing adult"))}<select name="adultId"><option value="">${e(t("Create a new adult"))}</option>${data.persons.filter(p => p.kind === "adult" && p.status === "active").map(p => `<option value="${p.id}">${e(p.displayName)} · ${e(p.normalizedLoginEmail)}</option>`).join("")}</select></label>${field("adultName", t("New adult name"))}${field("adultEmail", t("New adult email"), "", "email")}${loginEmailHint(domains[0])}<label>${e(t("Relationship"))}<select name="relationship"><option value="father">${e(t("Father"))}</option><option value="mother">${e(t("Mother"))}</option><option value="guardian">${e(t("Guardian"))}</option></select></label><button name="action" value="add">${e(t("Add adult to setup"))}</button></fieldset>`;
     if (d.step >= 5) {
       const siblings = data.familyLinks.filter(l => l.familyId === d.familyId && l.relationship === "child" && l.status === "active").map(l => data.persons.find(p => p.id === l.personId)).filter(Boolean);
       content = `<div class="family-graph" role="img" aria-label="${e(t("Family relationships: {adults}; {family}; child {student} in {class}", { adults: adults.map(a => `${a.name}, ${rel(a.relationship)}`).join("; "), family: familyName, student: d.student, class: selectedClass?.displayName ?? "" }))}"><div class="graph-row">${adults.map(a => `<div class="graph-node">${e(a.name)}<small>${e(rel(a.relationship))}${a.existing ? ` · ${e(t("existing"))}` : ""}</small></div>`).join("")}</div><div class="graph-line">↓</div><div class="graph-node graph-family">${e(familyName)}<small>${e(d.familyId ? t("Existing family") : t("New family"))}</small></div><div class="graph-line">↓</div><div class="graph-row"><div class="graph-node">${e(d.student)}<small>${e(t("New student"))}</small></div>${siblings.map(p => `<div class="graph-node">${e(p!.displayName)}<small>${e(t("Existing child"))}</small></div>`).join("")}</div><div class="graph-line">${e(d.student)} → ${e(selectedClass?.displayName)}</div></div>`;

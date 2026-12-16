@@ -1,7 +1,9 @@
+import { schoolEmailDomains } from "./school-email.js";
 import { z } from "zod";
 
 const origin = z.string().url().refine((value) => new URL(value).origin === value, "Use an origin without a trailing slash or path");
 const schema = z.object({
+  SCHOOL_EMAIL_DOMAINS: schoolEmailDomains,
   MAGIC_LINK_ENABLED: z.enum(["true", "false"]).default("true"),
   MAGIC_LINK_FROM: z.string().refine(v => v === "Aida <info@useaida.app>", "Use the approved sender").default("Aida <info@useaida.app>"),
   RESEND_API_KEY: z.string().default(""),

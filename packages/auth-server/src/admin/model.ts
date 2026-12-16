@@ -1,13 +1,15 @@
 import { z } from "zod";
+import { loginEmailInput, schoolEmailDomains } from "../school-email.js";
 import { t } from "./i18n.js";
 
-export const userInput = z.object({
+export const userInputFor = (primary: string) => z.object({
   displayName: z.string().trim().min(1).max(120),
-  email: z.string().trim().toLowerCase().email().max(254),
+  email: loginEmailInput(primary),
   status: z.enum(["active", "disabled"]),
   roles: z.array(z.enum(["admin", "teacher", "parent"])).min(1).max(3).transform(v => [...new Set(v)]),
   version: z.string().optional(),
 });
+export const userInput = userInputFor(schoolEmailDomains.parse(undefined)[0]);
 export type UserInput = z.infer<typeof userInput>;
 export class AdminError extends Error {
   constructor(message: string, public status: 400 | 403 | 404 | 409 = 400) { super(message); }

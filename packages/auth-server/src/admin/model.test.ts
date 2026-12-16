@@ -13,3 +13,12 @@ describe("admin input", () => {
     for (const change of [{ status: "disabled" as const }, { roles: ["parent" as const] }]) expect(() => protectSelf("a", "a", { ...input, ...change })).toThrow();
   });
 });
+
+it("expands bare school usernames and leaves explicit email domains intact", () => {
+  const parse = (email: string) => userInput.parse({ ...valid, email }).email;
+  expect(parse("  Teacher.Lin  ")).toBe("teacher.lin@smzwaldorf.education");
+  expect(parse("Teacher.Lin@smzwaldorf.com")).toBe("teacher.lin@smzwaldorf.com");
+  for (const email of ["", "bad name", "@", "a@", "a@b@c.test", "a".repeat(250)]) {
+    expect(() => parse(email)).toThrow();
+  }
+});

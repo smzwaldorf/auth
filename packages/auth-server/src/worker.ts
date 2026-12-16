@@ -4,6 +4,7 @@ import { requestDatabase, withRequestDatabase } from "./db/request-scope.js";
 import { withLoginMailScheduler } from "./magic-link/mail.js";
 import { parseRuntimeConfig } from "./runtime-config.js";
 export interface Env {
+  SCHOOL_EMAIL_DOMAINS?: string;
   MAGIC_LINK_ENABLED?: string;
   MAGIC_LINK_FROM?: string;
   RESEND_API_KEY?: string;

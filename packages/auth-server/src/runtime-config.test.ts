@@ -37,3 +37,13 @@ it("allows the plural parent setting without a legacy single parent", () => {
  expect(config.STAGING_PARENT_EMAILS).toEqual(["a@school.test","b@school.test"]);
  expect(()=>parseRuntimeConfig({STAGING_ADMIN_EMAIL:"admin@school.test"})).toThrow(/at least one/);
 });
+
+it("uses an ordered, validated list of school domains", () => {
+  const domains = (value: string) => parseRuntimeConfig({ SCHOOL_EMAIL_DOMAINS: value }).SCHOOL_EMAIL_DOMAINS;
+  expect(domains("")).toEqual(["smzwaldorf.education", "smzwaldorf.com"]);
+  expect(domains(" New.Test, old.test, other.test ")).toEqual(["new.test", "old.test", "other.test"]);
+  expect(domains("new.test")).toEqual(["new.test"]);
+  for (const bad of ["*.test", "@school.test", "school.test,", "a.test,A.TEST", "localhost", "https://a.test"]) {
+    expect(() => domains(bad)).toThrow();
+  }
+});

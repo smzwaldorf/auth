@@ -10,7 +10,7 @@ See [Cloudflare deployment](docs/CLOUDFLARE.md) for infrastructure configuration
 
 - **Identity service:** Hono + Better Auth + `@better-auth/oauth-provider`
 - **Persistence:** PostgreSQL + Drizzle, split into `auth` and `directory` schemas
-- **Upstream login:** Google plus optional magic links, exact approved email, pre-approved adults only
+- **Upstream login:** Google with school email alias support, plus optional magic links for pre-approved adults
 - **App A:** Vite/React public OIDC client using Authorization Code + PKCE S256
 - **App B:** Hono confidential OIDC client using Authorization Code + PKCE S256 and an encrypted HttpOnly cookie session (legacy client ID `express-app`)
 - **Authorization context:** live `GET /api/directory/v1/me/access-context`; roles and relationships are not embedded in ID tokens
@@ -66,9 +66,17 @@ Create a Google OAuth **Web application** client and register this exact redirec
 http://localhost:3000/api/auth/callback/google
 ```
 
-Add its client ID and secret to `.env`. The directory seed must already contain an active adult with the same normalized email, an active invitation, and active access to the requested app. Unknown, unverified, expired, disabled, student, and app-revoked identities are denied.
+Add its client ID and secret to `.env`. Google sign-in requires a verified email, a pre-approved active adult and a valid invitation.
 
-The service requests only `openid profile email` from Google with online access. Google token material is encrypted at rest and is never returned to App A or App B.
+### School email domains
+
+`SCHOOL_EMAIL_DOMAINS` defaults to `smzwaldorf.education,smzwaldorf.com`. The first domain completes school usernames in Admin. For example, entering `lin` saves `lin@smzwaldorf.education`. Full addresses keep their specified domain.
+
+- Sign in to Google using the primary Workspace account. For an address on a listed domain, SMZ requires a verified email and a Google Workspace domain (`hd`) on the list. The same username on any listed domain matches one approved account.
+- Email sign-in accepts a full address on any listed domain and sends the link to the stored address. Aliases share the same request limit.
+- Other domains use exact normalized email matching. SMZ blocks ambiguous matches and conflicting Google links. A domain alone grants no access.
+
+To change the primary domain, put it first and keep the old domain listed while it remains a school alias. Include only school-controlled domains where the same usernames belong to the same people. Set the variable in local `.env` or as a GitHub Actions variable for the Auth deployment, then restart or redeploy Auth. Existing login addresses, IDs and roles stay unchanged.
 
 ## Seed format and lifecycle
 

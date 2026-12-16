@@ -15,7 +15,7 @@ import { webMcpScript, webMcpTools } from "./webmcp.js";
 
 const id = "a90fe724-5e41-4310-a86e-347d4fd01aa1";
 const origin = "https://auth.example.test";
-const app = new Hono().route("/admin", adminRoutes({} as never, { AUTH_ISSUER: origin } as never, { api: { getSession: mocks.session } } as never));
+const app = new Hono().route("/admin", adminRoutes({} as never, { AUTH_ISSUER: origin, SCHOOL_EMAIL_DOMAINS: ["school.test", "old.test"] } as never, { api: { getSession: mocks.session } } as never));
 const request = (tool: string, body: unknown, requestOrigin: string | undefined = origin) => app.request(`${origin}/admin/webmcp/execute/${tool}`, { method: "POST", headers: { "content-type": "application/json", ...(requestOrigin ? { origin: requestOrigin } : {}) }, body: JSON.stringify(body) });
 beforeEach(() => {
   vi.resetAllMocks();
@@ -74,6 +74,12 @@ describe("WebMCP authorization and service contract", () => {
     const input = { displayName: "New Parent", email: "new@example.test", roles: ["parent"], status: "active" };
     expect(await (await request("smz_save_user", input)).json()).toEqual({ id, path: `/admin/users/${id}`, saved: true });
     expect(mocks.saveUser).toHaveBeenCalledWith(id, "session", undefined, expect.objectContaining(input));
+  });
+  it("uses the configured primary domain for a school username", async () => {
+    mocks.saveUser.mockResolvedValue(id);
+    const input = { displayName: "Teacher", email: " Lin ", roles: ["teacher"], status: "active" };
+    expect((await request("smz_save_user", input)).status).toBe(200);
+    expect(mocks.saveUser).toHaveBeenCalledWith(id, "session", undefined, { ...input, email: "lin@school.test" });
   });
   it("returns bounded search results and current directory version", async () => {
     mocks.snapshot.mockResolvedValueOnce({ persons: [], families: Array.from({ length: 30 }, (_, i) => ({ id: String(i), code: `F${i}`, displayName: "Family" })), classes: [], version: "a".repeat(64) });

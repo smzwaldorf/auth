@@ -1,10 +1,40 @@
 import { and, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import type { Database } from "./db/database.js";
-import { loginInvitations, people, personRoles, user } from "./db/schema.js";
+import { account, loginInvitations, people, personRoles, user } from "./db/schema.js";
 import type { RuntimeConfig } from "./runtime-config.js";
 import { validDevelopmentIdentity } from "./development/identity.js";
 import { isDevelopmentIdentity } from "./development/policy.js";
 import { normalizeEmail } from "./seed/model.js";
+import { loginAddresses, type SchoolDomains } from "./school-email.js";
+
+// Map only verified Google sign-ins. Keep the approved address unchanged in
+// Auth, the directory, invitations and tokens, including existing .com users.
+export async function googleLoginEmail(
+  db: Pick<Database, "select">,
+  domains: SchoolDomains,
+  profile: { email: string; email_verified: boolean; hd?: string | undefined; sub: string },
+): Promise<string | null> {
+  if (profile.email_verified !== true || !profile.email || !profile.sub) return null;
+  const email = normalizeEmail(profile.email);
+  const parts = email.split("@");
+  const [local, domain] = parts;
+  if (parts.length !== 2 || !local || !domain) return null;
+  if (!domains.includes(domain)) return email;
+  if (!profile.hd || !domains.includes(profile.hd.toLowerCase())) return null;
+
+  // Include disabled users and existing Google links in the conflict check.
+  // Better Auth looks up the Google subject before it looks up the email.
+  const addresses = loginAddresses(email, domains);
+  const matches = await db.select({ email: user.email, subject: account.accountId })
+    .from(user)
+    .leftJoin(account, and(eq(account.userId, user.id), eq(account.issuer, "https://accounts.google.com")))
+    .where(or(inArray(user.email, addresses), eq(account.accountId, profile.sub)))
+    .limit(2);
+  const [match] = matches;
+  if (matches.length !== 1 || !match || !addresses.includes(match.email)) return null;
+  if (match.subject !== null && match.subject !== profile.sub) return null;
+  return match.email;
+}
 
 export function stagingRoleAllowed(email: string, roles: Array<{ role: string }>, config: RuntimeConfig): boolean {
   const normalized = normalizeEmail(email);

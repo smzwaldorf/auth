@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { magicLink } from "better-auth/plugins";
-import { eq, lte, sql } from "drizzle-orm";
+import { eq, inArray, lte, sql } from "drizzle-orm";
 import { createAuditRecorder } from "../audit-service.js";
 import type { Database } from "../db/database.js";
 import { user, verification } from "../db/schema.js";
 import { isDevelopmentIdentity } from "../development/policy.js";
 import { loginAllowed } from "../login-policy.js";
 import type { RuntimeConfig } from "../runtime-config.js";
+import { loginAddresses } from "../school-email.js";
 import { normalizeEmail } from "../seed/model.js";
 import { hashMagicLinkBinding, isMagicLinkBinding, magicLinkBindingCookieName, magicLinkBindingField, matchesMagicLinkBinding, readMagicLinkBindingCookie } from "./binding.js";
 import { queueLoginMail, resendMailer, type LoginMailer } from "./mail.js";
@@ -59,9 +60,16 @@ async function reserveDeliveryBudget(db: Database, recipientId: string) {
 
 export function magicLinkPlugins(config: RuntimeConfig, db: Database, mailer: LoginMailer = resendMailer(config)) {
   const recordAuditEvent = createAuditRecorder(db);
+
+  async function uniqueRecipient(email: string) {
+    const matches = await db.select({ id: user.id, email: user.email }).from(user)
+      .where(inArray(user.email, loginAddresses(email, config.SCHOOL_EMAIL_DOMAINS))).limit(2);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+
   return [magicLink({ disableSignUp: true, expiresIn: 300, storeToken: "hashed", sendMagicLink: async ({ email, url, token, metadata }) => {
-    const [candidate] = await db.select({ id: user.id }).from(user).where(eq(user.email, email)).limit(1);
-    if (!candidate || isDevelopmentIdentity(candidate.id) || !(await loginAllowed(db, config, candidate.id))) return;
+    const candidate = await uniqueRecipient(email);
+    if (!candidate || candidate.email !== email || isDevelopmentIdentity(candidate.id) || !(await loginAllowed(db, config, candidate.id))) return;
     const budget = await reserveDeliveryBudget(db, candidate.id);
     if (!budget.allowed) {
       if (budget.firstExceeded) {
@@ -100,8 +108,8 @@ export function magicLinkPlugins(config: RuntimeConfig, db: Database, mailer: Lo
           throw ctx.redirect(`${new URL(config.AUTH_ISSUER).origin}/magic-link/error`);
         }
         const email = typeof value.email === "string" ? value.email : "";
-        const [candidate] = await db.select({ id: user.id }).from(user).where(eq(user.email, email)).limit(1);
-        if (!candidate || isDevelopmentIdentity(candidate.id) || !(await loginAllowed(db, config, candidate.id))) {
+        const candidate = await uniqueRecipient(email);
+        if (!candidate || candidate.email !== email || isDevelopmentIdentity(candidate.id) || !(await loginAllowed(db, config, candidate.id))) {
           await db.delete(verification).where(eq(verification.id, record.id));
           throw ctx.redirect(`${new URL(config.AUTH_ISSUER).origin}/magic-link/error`);
         }
@@ -123,7 +131,7 @@ export function magicLinkPlugins(config: RuntimeConfig, db: Database, mailer: Lo
       await limitIp(db, ctx.headers.get("cf-connecting-ip"), "send", 10);
       const email = typeof ctx.body?.email === "string" ? normalizeEmail(ctx.body.email) : "";
       if (!email || email.length > 254 || !email.includes("@")) throw new APIError("BAD_REQUEST");
-      await throttle(db, `email:${email}`, 60);
+      await throttle(db, `email:${loginAddresses(email, config.SCHOOL_EMAIL_DOMAINS)[0]}`, 60);
       const query = typeof ctx.body?.oauth_query === "string" ? ctx.body.oauth_query : "";
       if (!query || query.length > 8192 || !new URLSearchParams(query).has("sig")) throw new APIError("BAD_REQUEST", { message: "Start sign-in from an application" });
       const browserBinding = typeof ctx.body?.[magicLinkBindingField] === "string" ? ctx.body[magicLinkBindingField] : "";
@@ -135,13 +143,14 @@ export function magicLinkPlugins(config: RuntimeConfig, db: Database, mailer: Lo
       const prompt = (continuation.get("prompt") || "").split(" ").filter(p => p && p !== "login").join(" ");
       if (prompt) continuation.set("prompt", prompt); else continuation.delete("prompt");
       ctx.body.metadata = { binding: hashMagicLinkBinding(browserBinding), callbackURL: `${config.AUTH_ISSUER}/oauth2/authorize?${continuation}` };
-      ctx.body.email = email;
       ctx.body.callbackURL = new URL(config.AUTH_ISSUER).origin;
       ctx.body.errorCallbackURL = `${new URL(config.AUTH_ISSUER).origin}/magic-link/error`;
       delete ctx.body[magicLinkBindingField];
       delete ctx.body.newUserCallbackURL;
-      const [candidate] = await db.select({ id: user.id }).from(user).where(eq(user.email, email)).limit(1);
+      const candidate = await uniqueRecipient(email);
       if (!candidate || isDevelopmentIdentity(candidate.id) || !(await loginAllowed(db, config, candidate.id))) return ctx.json({ status: true });
+      // The submitted alias is a lookup key only. Bind and deliver to the approved address.
+      ctx.body.email = candidate.email;
     }) }] },
   }];
 }

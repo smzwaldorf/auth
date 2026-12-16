@@ -16,7 +16,7 @@ import type { Database } from "../db/database.js";
 import type { RuntimeConfig } from "../runtime-config.js";
 import { isDevelopmentIdentity } from "../development/policy.js";
 import { hasLiveSession } from "../global-logout.js";
-import { AdminError, userInput } from "./model.js";
+import { AdminError, userInputFor } from "./model.js";
 import { adminService } from "./service.js";
 import { layout, editView, usersListView, dashboardView, escape, accountMenu, type EditOptions } from "./views.js";
 
@@ -28,6 +28,8 @@ const clip = (value: string | undefined, max = 120) => (value || "").slice(0, ma
 export function adminRoutes(db: Database, config: RuntimeConfig, auth: ReturnType<typeof createAuth>) {
   const app = new Hono<{ Variables: { actorId: string; sessionId: string } }>();
   const service = adminService(db, config);
+  const domains = config.SCHOOL_EMAIL_DOMAINS;
+  const userInput = userInputFor(domains[0]);
   const origin = new URL(config.AUTH_ISSUER).origin;
   app.use("*", bodyLimit({ maxSize: 16384 }));
   app.use("*", async (c, next) => {
@@ -96,7 +98,7 @@ export function adminRoutes(db: Database, config: RuntimeConfig, auth: ReturnTyp
   });
   app.post("/sign-in", c => c.redirect("/sign-in?admin=1", 303));
   const relationships = relationshipService(db, config);
-  app.route("/webmcp", webMcpRoutes(service, relationships));
+  app.route("/webmcp", webMcpRoutes(service, relationships, userInput));
   // ---- Overview -------------------------------------------------------------------
   app.get("/", async c => {
     const [snapshot, extra] = await Promise.all([relationships.snapshot(), service.overview()]);
@@ -193,7 +195,7 @@ export function adminRoutes(db: Database, config: RuntimeConfig, auth: ReturnTyp
     if (section === "users" && id) {
       const person = await service.detail(id);
       if (!person) return { html: layout(t("Not found"), `<h1>${escape(t("User not found"))}</h1>`, true, "users"), status: 404 };
-      const options: EditOptions = { saved: o.saved, signedOut: o.signedOut, error: o.error, addQuery: o.add, values: o.values, readOnly: !person.normalizedLoginEmail || isDevelopmentIdentity(person.id) };
+      const options: EditOptions = { domains, saved: o.saved, signedOut: o.signedOut, error: o.error, addQuery: o.add, values: o.values, readOnly: !person.normalizedLoginEmail || isDevelopmentIdentity(person.id) };
       return { html: editView(person, options, personContext(data, id, o.add)) };
     }
     if (section === "users") return null;
@@ -257,11 +259,11 @@ export function adminRoutes(db: Database, config: RuntimeConfig, auth: ReturnTyp
     const f = { q: clip(c.req.query("q")), page: Math.min(100000, Math.max(1, Number.parseInt(c.req.query("page") || "1", 10) || 1)), status: clip(c.req.query("status"), 10), role: clip(c.req.query("role"), 10), kind: "adult" };
     const nonce = crypto.randomUUID();
     c.header("Content-Security-Policy", `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`);
-    return c.html(usersListView(await service.list(f.q, f.page, f.status, f.role, f.kind), f, nonce));
+    return c.html(usersListView(await service.list(f.q, f.page, f.status, f.role, f.kind), f, domains, nonce));
   });
   app.get("/users/new", async c => {
     const returnTo = c.req.query("returnTo") || "", role = c.req.query("role") || "";
-    return c.html(editView(null, { returnTo: /^\/admin(\/[A-Za-z0-9_\-/]*)?$/.test(returnTo) ? returnTo : "", values: ["admin", "teacher", "parent"].includes(role) ? { roles: [role] } : undefined }));
+    return c.html(editView(null, { domains, returnTo: /^\/admin(\/[A-Za-z0-9_\-/]*)?$/.test(returnTo) ? returnTo : "", values: ["admin", "teacher", "parent"].includes(role) ? { roles: [role] } : undefined }));
   });
   app.get("/users/:id", async c => {
     const id = uuid(c.req.param("id"));
@@ -292,7 +294,7 @@ export function adminRoutes(db: Database, config: RuntimeConfig, auth: ReturnTyp
     const fail = async (message: string, status: 400 | 403 | 404 | 409) => {
       const person = id ? await service.detail(id) : null;
       if (id && !person) return c.notFound();
-      const options: EditOptions = { error: message, values: { ...body, roles: array("roles") }, returnTo };
+      const options: EditOptions = { domains, error: message, values: { ...body, roles: array("roles") }, returnTo };
       return c.html(editView(person, options, person ? personContext(await relationships.snapshot(), person.id) : undefined), status);
     };
     if ("sites" in body || "catalogVersion" in body || "clients" in body)

@@ -4,7 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import { createGlobalLogout } from "./global-logout.js";
-import { loginAllowed, sessionAllowed } from "./login-policy.js";
+import { googleLoginEmail, loginAllowed, sessionAllowed } from "./login-policy.js";
 import { magicLinkPlugins } from "./magic-link/plugin.js";
 import type { LoginMailer } from "./magic-link/mail.js";
 import { jwt } from "better-auth/plugins";
@@ -15,7 +15,6 @@ import type { Database } from "./db/database.js";
 import { loginInvitations, user } from "./db/schema.js";
 import * as schema from "./db/schema.js";
 import { createDirectory } from "./directory/service.js";
-import { normalizeEmail } from "./seed/model.js";
 
 import { createDevelopmentLogin } from "./development/plugin.js";
 import { isDevelopmentIdentity } from "./development/policy.js";
@@ -49,7 +48,7 @@ export function createAuth(config: RuntimeConfig, db: Database, localDevelopment
       accountLinking: {
         enabled: true,
         trustedProviders: ["google"],
-        // Seeded adults start unverified; the first exact-email Google link is
+        // Seeded adults start unverified; the first approved Google link is
         // what verifies them. mapProfileToUser still rejects unverified Google
         // emails, and the account-create hook still requires a live invitation.
         requireLocalEmailVerified: false,
@@ -69,13 +68,15 @@ export function createAuth(config: RuntimeConfig, db: Database, localDevelopment
         overrideUserInfoOnSignIn: false,
         scopes: ["openid", "profile", "email"],
         async mapProfileToUser(profile) {
-          if (profile.email_verified !== true) {
-            await recordAuditEvent({ eventType: "identity.login.denied", actor: "better-auth", detail: { reason: "google_email_unverified" } });
-            throw accessDenied("Google did not verify this email address");
+          const email = await googleLoginEmail(db, config.SCHOOL_EMAIL_DOMAINS, profile);
+          if (!email) {
+            const reason = profile.email_verified === true ? "google_identity_mismatch" : "google_email_unverified";
+            await recordAuditEvent({ eventType: "identity.login.denied", actor: "better-auth", detail: { reason } });
+            throw accessDenied("Google sign-in could not be matched to an approved account");
           }
           return {
             name: profile.name,
-            email: normalizeEmail(profile.email),
+            email,
             emailVerified: true,
             image: profile.picture,
           };

@@ -20,6 +20,7 @@ jobs:
       DEPLOYMENT_ENVIRONMENT: production
       DEPLOY_DEMO_APPS: 'false'
       DEPLOY_PAGES: 'false'
+      SCHOOL_EMAIL_DOMAINS: ${{ vars.SCHOOL_EMAIL_DOMAINS }}
       MAGIC_LINK_ENABLED: 'true'
       NODE_ENV: production
       AUTH_ISSUER: https://auth.smzwaldorf.com/api/auth

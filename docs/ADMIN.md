@@ -23,6 +23,8 @@ Detail pages re-render with the submitted values and an error notice when a save
 
 ## Users
 
+In **Add adult**, family setup and WebMCP, enter a school username or a full email address. For example, `lin` becomes `lin@smzwaldorf.education` with the [default school domains](../README.md#school-email-domains). If `lin@smzwaldorf.com` already exists, use that account. Enter the full address for an external account.
+
 **Users → Add adult** (`/admin/users/new`) pre-approves an adult login account. New accounts have pending invitations but unverified email; the normal provider flow must verify email ownership. No email is sent by this panel. Account status is the only access control in the form. Editing a name, role or account status preserves the existing invitation. A revoked or expired invitation continues to block login even if the account is active. **Force sign out** on an existing adult account removes every central session and OAuth access/refresh token without changing the account status or invitation. Existing staging email restrictions still apply.
 
 The adult page (`/admin/users/<id>`) also manages that adult's relationships from the person's side: current family memberships and class assignments with **End** and date controls, a **Children** list derived from active families, **Add to a family** (search families, then choose mother/father/guardian) and, for adults with the Teacher role, **Assign to a class**. Opening a student's id under `/admin/users` redirects to the student page.

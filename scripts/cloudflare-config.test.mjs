@@ -10,9 +10,10 @@ test('generated Auth deployment preserves the additional parent allowlist',async
  try {
   await mkdir(join(root,'packages/auth-server'),{recursive:true});
   await writeFile(join(root,'packages/auth-server/wrangler.jsonc'),await readFile(new URL('../packages/auth-server/wrangler.jsonc',import.meta.url)));
-  const result=spawnSync(process.execPath,[fileURLToPath(new URL('./cloudflare-config.mjs',import.meta.url))],{cwd:root,encoding:'utf8',env:{PATH:process.env.PATH,AUTH_ISSUER:'https://auth.school.test/api/auth',APP_A_ORIGIN:'https://a.school.test',APP_B_ORIGIN:'https://b.school.test',CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_HYPERDRIVE_ID:'b'.repeat(32),STAGING_PARENT_EMAILS:'parent-a@school.test,parent-b@school.test'}});
+  const result=spawnSync(process.execPath,[fileURLToPath(new URL('./cloudflare-config.mjs',import.meta.url))],{cwd:root,encoding:'utf8',env:{PATH:process.env.PATH,AUTH_ISSUER:'https://auth.school.test/api/auth',APP_A_ORIGIN:'https://a.school.test',APP_B_ORIGIN:'https://b.school.test',CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_HYPERDRIVE_ID:'b'.repeat(32),SCHOOL_EMAIL_DOMAINS:'school.test,old.test',STAGING_PARENT_EMAILS:'parent-a@school.test,parent-b@school.test'}});
   assert.equal(result.status,0,result.stderr);
   const config=JSON.parse(await readFile(join(root,'.wrangler/deploy/auth.json'),'utf8'));
+  assert.equal(config.vars.SCHOOL_EMAIL_DOMAINS,'school.test,old.test');
   assert.equal(config.vars.STAGING_PARENT_EMAILS,'parent-a@school.test,parent-b@school.test');
   assert.equal(config.limits.cpu_ms,100);
   assert.equal(config.name,'staging-smz-auth');

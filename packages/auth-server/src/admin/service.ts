@@ -6,6 +6,7 @@ import type { RuntimeConfig } from "../runtime-config.js";
 import { people, personRoles, oauthClient, user, loginInvitations, applications, auditEvents, session, oauthAccessToken, oauthRefreshToken, familyMemberships, classMemberships, families, classes } from "../db/schema.js";
 import { requireAdminWrite } from "./authorization.js";
 import { isDevelopmentIdentity } from "../development/policy.js";
+import { loginAddresses } from "../school-email.js";
 import { AdminError, protectSelf, type UserInput } from "./model.js";
 import { t } from "./i18n.js";
 
@@ -88,6 +89,9 @@ export function adminService(db: Database, config: RuntimeConfig) {
       if (existing && input.email !== existing.normalizedLoginEmail) throw new AdminError(t("Login emails cannot be reassigned through this panel."));
       const now = new Date();
       if (!existing) {
+        const [duplicate] = await tx.select({ id: people.id }).from(people)
+          .where(inArray(people.normalizedLoginEmail, loginAddresses(input.email, config.SCHOOL_EMAIL_DOMAINS))).limit(1);
+        if (duplicate) throw new AdminError(t("That email is already assigned to a user. No changes were saved."), 409);
         await tx.insert(people).values({ id: targetId, kind: "adult", displayName: input.displayName, normalizedLoginEmail: input.email, status: input.status });
         await tx.insert(user).values({ id: targetId, name: input.displayName, email: input.email, emailVerified: false });
         await tx.insert(loginInvitations).values({ id: crypto.randomUUID(), personId: targetId, normalizedEmail: input.email, status: "pending" });

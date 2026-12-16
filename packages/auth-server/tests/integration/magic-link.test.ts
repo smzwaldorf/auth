@@ -1,13 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { eq, like } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createAuth } from "../../src/auth-factory.js";
 import { createApp } from "../../src/app.js";
 import { config } from "../../src/config.js";
 import { db, closeDatabase } from "../../src/db/client.js";
-import { auditEvents, loginInvitations, verification, user, personRoles } from "../../src/db/schema.js";
+import { auditEvents, loginInvitations, verification, user, personRoles, people } from "../../src/db/schema.js";
 import { magicLinkDeliveryLimits } from "../../src/magic-link/plugin.js";
 import { applyDirectorySeed } from "../../src/seed/apply.js";
 import { validateDirectorySeed } from "../../src/seed/model.js";
@@ -74,6 +74,23 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("magic links", ()
     expect(tokens.status).toBe(200);
     expect(await tokens.json()).toMatchObject({ access_token: expect.any(String), id_token: expect.any(String), refresh_token: expect.any(String) });
     expect(sessionCookie(await redeem(url, bindingCookie))).toBe("");
+  });
+  it("accepts a school alias, delivers only to the stored address and shares its throttle", async () => {
+    const id = randomUUID();
+    const stored = `${id}@smzwaldorf.education`;
+    await db.insert(people).values({ id, kind: "adult", displayName: "Test", normalizedLoginEmail: stored });
+    await db.insert(user).values({ id, name: "Test", email: stored });
+    await db.insert(loginInvitations).values({ id: randomUUID(), personId: id, normalizedEmail: stored });
+    try {
+      expect((await requestLink(`${id}@smzwaldorf.com`)).status).toBe(200);
+      expect(outbox.map(mail => mail.email)).toEqual([stored]);
+      expect(sessionCookie(await redeem(outbox[0]!.url, bindingCookie))).toContain("session_token");
+      await requestLink(stored);
+      expect(outbox).toHaveLength(1);
+    } finally {
+      await db.delete(user).where(eq(user.id, id));
+      await db.delete(people).where(eq(people.id, id));
+    }
   });
   it("rejects redemption outside the browser that requested the link", async () => {
     await requestLink();

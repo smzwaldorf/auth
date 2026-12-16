@@ -151,6 +151,19 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("admin panel", ()
     expect(await db.select().from(auditEvents).where(eq(auditEvents.personId, id))).toHaveLength(1);
     expect((await request("/admin/users", admin.cookie, body)).status).toBe(409);
   });
+  it("stores the school address consistently and rejects a second account under its alias", async () => {
+    const html = await (await request("/admin/users/new", admin.cookie)).text();
+    expect(html).toContain("@smzwaldorf.education");
+    expect(html).toContain('inputmode="email"');
+    const name = randomUUID();
+    const response = await request("/admin/users", admin.cookie, form(input(name.toUpperCase())));
+    expect(response.status).toBe(303);
+    const id = response.headers.get("location")!.split("/").pop()!.split("?")[0]!;
+    const email = `${name}@smzwaldorf.education`;
+    expect(await service.detail(id)).toMatchObject({ normalizedLoginEmail: email, invitation: { normalizedEmail: email } });
+    expect(await db.select().from(user).where(eq(user.id, id))).toMatchObject([{ email }]);
+    expect((await request("/admin/users", admin.cookie, form(input(`${name}@smzwaldorf.com`)))).status).toBe(409);
+  });
   it("rejects role tampering and self lockout", async () => {
     const body = form(input()); body.set("roles", "superadmin");
     expect((await request("/admin/users", admin.cookie, body)).status).toBe(400);
@@ -549,12 +562,16 @@ describe.runIf(process.env.RUN_DB_TESTS === "true").sequential("admin panel", ()
     await next({ classId });
     expect(html).toContain("&#39;s Family");
     await next({ familyId: "", familyName: `${studentName}'s Family` });
-    await next({ action: "add", adultName: "Wizard guardian", adultEmail: `${randomUUID()}@example.test`, relationship: "guardian" });
+    const guardian = randomUUID();
+    expect(html).toContain("@smzwaldorf.education");
+    await next({ action: "add", adultName: "Wizard guardian", adultEmail: guardian, relationship: "guardian" });
+    expect(html).toContain(`${guardian}@smzwaldorf.education`);
     await next({});
     expect(html).toContain('role="img"');
     expect(html).toContain("Wizard guardian");
     await next({});
     expect(html).toContain("Confirm creation");
+    expect(html).toContain(`${guardian}@smzwaldorf.education`);
     expect(await db.select().from(people).where(eq(people.displayName, studentName))).toHaveLength(0);
     const finalToken = token();
     const confirm = () => request("/admin/families/wizard", admin.cookie, new URLSearchParams({ draft: finalToken, action: "confirm" }));
